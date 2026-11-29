@@ -2,6 +2,30 @@ package order
 
 import "time"
 
+type OrderStatus string
+
+const (
+	OrderPending   OrderStatus = "pending"
+	OrderAccepted  OrderStatus = "accepted"
+	OrderPreparing OrderStatus = "preparing"
+	OrderReady     OrderStatus = "ready"
+	OrderCancelled OrderStatus = "cancelled"
+	OrderRejected  OrderStatus = "rejected"
+	OrderPaid      OrderStatus = "paid"
+)
+
+type PaymentStatus string
+
+const (
+	PaymentCreating   PaymentStatus = "creating"
+	PaymentCreated    PaymentStatus = "created"
+	PaymentProcessing PaymentStatus = "processing"
+	PaymentSucceeded  PaymentStatus = "succeeded"
+	PaymentFailed     PaymentStatus = "failed"
+	PaymentExpired    PaymentStatus = "expired"
+	PaymentUnknown    PaymentStatus = "unknown"
+)
+
 type OrderItem struct {
 	CatalogItemID int64  `json:"catalog_item_id"`
 	Name          string `json:"name"`
@@ -10,25 +34,52 @@ type OrderItem struct {
 	Qty           int    `json:"qty"`
 }
 
-// Order — base fields are always present (the ledger); the charge snapshot
-// is all-or-none and JSON-omitted when absent.
 type Order struct {
 	ID       int64       `json:"id"`
 	UserID   int64       `json:"user_id"`
 	BranchID int64       `json:"branch_id"`
-	Status   string      `json:"status"`
+	Status   OrderStatus `json:"status"`
 	Items    []OrderItem `json:"items"`
 	Total    int64       `json:"total_cents"`
 	Currency string      `json:"currency"`
 
 	ChargeCurrency        *string    `json:"charge_currency,omitempty"`
-	ChargeAmountCents     *int64     `json:"charge_amount_cents,omitempty"`
+	ChargeAmountMinor     *int64     `json:"charge_amount_minor,omitempty"`
 	ExchangeRateUsed      *string    `json:"exchange_rate_used,omitempty"`
 	ExchangeRateSource    *string    `json:"exchange_rate_source,omitempty"`
 	ExchangeRateFetchedAt *time.Time `json:"exchange_rate_fetched_at,omitempty"`
+	ExchangeRateAsOf      *time.Time `json:"exchange_rate_as_of,omitempty"`
 
 	PaidAt    *time.Time `json:"paid_at,omitempty"`
 	PaymentID *string    `json:"payment_id,omitempty"`
+}
+
+type PaymentAttempt struct {
+	ID             int64
+	OrderID        int64
+	AttemptNo      int
+	PaymentID      *string
+	IdempotencyKey string
+	Reference      string
+	RequestHash    string
+	AmountMinor    int64
+	Currency       string
+	Status         PaymentStatus
+}
+
+type CreateInput struct {
+	UserID                int64
+	BranchID              int64
+	IdempotencyKey        string
+	Items                 []OrderItem
+	Total                 int64
+	Currency              string
+	ChargeCurrency        *string
+	ChargeAmountMinor     *int64
+	ExchangeRateUsed      *string
+	ExchangeRateSource    *string
+	ExchangeRateFetchedAt *time.Time
+	ExchangeRateAsOf      *time.Time
 }
 
 func (o *Order) chargedCurrency() string {
@@ -36,11 +87,4 @@ func (o *Order) chargedCurrency() string {
 		return *o.ChargeCurrency
 	}
 	return o.Currency
-}
-
-func (o *Order) chargesAmount() int64 {
-	if o.ChargeAmountCents != nil {
-		return *o.ChargeAmountCents
-	}
-	return o.Total
 }
