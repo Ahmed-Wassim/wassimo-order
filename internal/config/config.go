@@ -8,6 +8,15 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+
+	"github.com/ahmed-wassim/wassimo-order/internal/currency"
+)
+
+const (
+	EnvironmentVariable    = "ENV"
+	EnvironmentDevelopment = "dev"
+	EnvironmentProduction  = "prod"
+	fallbackDisabled       = "off"
 )
 
 type Config struct {
@@ -34,13 +43,18 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	if os.Getenv("ENV") != "prod" {
+	env := os.Getenv(EnvironmentVariable)
+	if env != EnvironmentProduction {
 		_ = godotenv.Load()
+		env = os.Getenv(EnvironmentVariable)
+	}
+	if env == "" {
+		env = EnvironmentDevelopment
 	}
 
 	cfg := Config{
 		Port:        os.Getenv("PORT"),
-		Env:         os.Getenv("ENV"),
+		Env:         env,
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		CartURL:     os.Getenv("CART_SERVICE_URL"),
 		CatalogURL:  os.Getenv("CATALOG_SERVICE_URL"),
@@ -50,9 +64,9 @@ func Load() (Config, error) {
 		BaseCurrency:     strings.ToUpper(strings.TrimSpace(getEnv("RATE_BASE", "EGP"))),
 		QuoteCurrencies:  listEnv("RATE_QUOTES"),
 		ChargeCurrencies: listEnv("CHARGE_CURRENCIES"),
-		RateSource:       getEnv("RATE_SOURCE", "frankfurter"),
+		RateSource:       getEnv("RATE_SOURCE", currency.SourceFrankfurter),
 		FallbackURL:      fallbackEnv(),
-		FallbackSource:   getEnv("RATE_FALLBACK_SOURCE", "er-api"),
+		FallbackSource:   getEnv("RATE_FALLBACK_SOURCE", currency.SourceERAPI),
 
 		RabbitURL: os.Getenv("RABBITMQ_URL"),
 
@@ -71,6 +85,12 @@ func Load() (Config, error) {
 	}
 	if cfg.CatalogURL == "" {
 		return Config{}, fmt.Errorf("CATALOG_SERVICE_URL is required")
+	}
+	if cfg.PaymentURL == "" {
+		return Config{}, fmt.Errorf("PAYMENT_SERVICE_URL is required")
+	}
+	if cfg.PaymentAPIKey == "" {
+		return Config{}, fmt.Errorf("PAYMENT_API_KEY is required")
 	}
 	return cfg, nil
 }
@@ -102,10 +122,9 @@ func durationEnv(key string, fallback time.Duration) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// fallbackEnv — "off" disables the fallback entirely.
 func fallbackEnv() string {
 	raw := strings.TrimSpace(os.Getenv("RATE_FALLBACK_URL"))
-	if strings.EqualFold(raw, "off") {
+	if strings.EqualFold(raw, fallbackDisabled) {
 		return ""
 	}
 	if raw == "" {

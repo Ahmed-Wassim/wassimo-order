@@ -3,7 +3,6 @@ include .env
 export
 endif
 
-# make migration-create <name> — the name is the second goal
 NAME := $(word 2,$(MAKECMDGOALS))
 ifneq (,$(NAME))
 $(NAME):
@@ -32,7 +31,4 @@ build:
 vet:
 	go vet ./...
 
-.PHONY: migrate rollback status migration-create build vet drill-currency
-
-drill-currency:
-	bash scripts/currency-drills.sh
+.PHONY: migrate rollback status migration-create build vet
