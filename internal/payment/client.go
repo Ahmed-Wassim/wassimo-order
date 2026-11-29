@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ahmed-wassim/wassimo-order/internal/order"
 )
 
 var ErrUnavailable = errors.New("payment service unavailable")
@@ -71,18 +73,18 @@ type CreatePaymentRequest struct {
 }
 
 type PaymentModel struct {
-	ID                     string           `json:"id"`
-	Reference              string           `json:"reference"`
-	AmountMinor            int64            `json:"amount_minor"`
-	Currency               string           `json:"currency"`
-	Status                 string           `json:"status"`
-	StatusDetail           string           `json:"status_detail"`
-	CapturedMinor          int64            `json:"captured_minor"`
-	RefundedConfirmedMinor int64            `json:"refunded_confirmed_minor"`
-	Method                 *string          `json:"method"`
-	CustomerDetails        *CustomerDetails `json:"customer_details"`
-	CreatedAt              string           `json:"created_at"`
-	UpdatedAt              string           `json:"updated_at"`
+	ID                     string              `json:"id"`
+	Reference              string              `json:"reference"`
+	AmountMinor            int64               `json:"amount_minor"`
+	Currency               string              `json:"currency"`
+	Status                 order.PaymentStatus `json:"status"`
+	StatusDetail           string              `json:"status_detail"`
+	CapturedMinor          int64               `json:"captured_minor"`
+	RefundedConfirmedMinor int64               `json:"refunded_confirmed_minor"`
+	Method                 *string             `json:"method"`
+	CustomerDetails        *CustomerDetails    `json:"customer_details"`
+	CreatedAt              string              `json:"created_at"`
+	UpdatedAt              string              `json:"updated_at"`
 }
 
 type ChargeResponse struct {

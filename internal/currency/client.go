@@ -11,33 +11,41 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	textcurrency "golang.org/x/text/currency"
 )
 
-// Sources are ORDERED (ADR-023): the client tries them in order and uses
-// the first healthy answer — rescue on failure, never election.
+const (
+	SourceFrankfurter = "frankfurter"
+	SourceERAPI       = "er-api"
+)
 
-// Rate — one conversion factor; Pair is always BASE/QUOTE.
+type ProviderResult string
+
+const (
+	ProviderResultSuccess ProviderResult = "success"
+	ProviderResultError   ProviderResult = "error"
+)
+
 type Rate struct {
 	Pair      string    `json:"pair"`
 	Value     string    `json:"value"`
 	Source    string    `json:"source"`
 	FetchedAt time.Time `json:"fetched_at"`
+	AsOf      time.Time `json:"as_of"`
 }
 
-// ErrUnavailable maps to 503 rate_unavailable in checkout.
 var ErrUnavailable = errors.New("exchange rate unavailable")
 
-// Source — one provider in the ordered list. Name is both the adapter
-// key and the string recorded on orders.exchange_rate_source.
 type Source struct {
-	Name string // "frankfurter" | "er-api"
+	Name string
 	URL  string
 }
 
 type Client struct {
-	base    string          // ledger currency ("EGP")
-	quotes  map[string]bool // quote codes this instance serves
-	sources []Source        // ordered; first healthy answer wins
+	base    string
+	quotes  map[string]bool
+	sources []Source
 	http    *http.Client
 }
 
@@ -54,10 +62,17 @@ func New(base string, quotes []string, sources []Source, timeout time.Duration) 
 	return c
 }
 
-// KnownSource — adapters this package can talk to; main.go boot-refuses
-// unknown names so a typo'd config never becomes a per-request outage.
 func KnownSource(name string) bool {
-	return name == "frankfurter" || name == "er-api"
+	return name == SourceFrankfurter || name == SourceERAPI
+}
+
+func MinorUnitScale(code string) (int, error) {
+	unit, err := textcurrency.ParseISO(strings.ToUpper(strings.TrimSpace(code)))
+	if err != nil || unit == textcurrency.XXX {
+		return 0, fmt.Errorf("unsupported currency %q: %w", code, ErrUnavailable)
+	}
+	scale, _ := textcurrency.Standard.Rounding(unit)
+	return scale, nil
 }
 
 func (c *Client) Latest(ctx context.Context, quote string) (Rate, error) {
@@ -76,8 +91,6 @@ func (c *Client) Latest(ctx context.Context, quote string) (Rate, error) {
 	return Rate{}, ErrUnavailable
 }
 
-// QuoteAll — ordered sources per pair, parallel across pairs; a pair is
-// "broken" only when every source failed.
 func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 	quotes := make([]string, 0, len(c.quotes))
 	for q := range c.quotes {
@@ -87,8 +100,8 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 
 	rates := make([]Rate, len(quotes))
 	broken := make([]string, 0)
-	var mu sync.Mutex
 	var wg sync.WaitGroup
+	brokenFlags := make([]bool, len(quotes))
 	for i, q := range quotes {
 		wg.Add(1)
 		go func(i int, q string) {
@@ -99,9 +112,7 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 					return
 				}
 			}
-			mu.Lock()
-			broken = append(broken, q)
-			mu.Unlock()
+			brokenFlags[i] = true
 		}(i, q)
 	}
 	wg.Wait()
@@ -112,18 +123,20 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 			good = append(good, r)
 		}
 	}
+	for i, failed := range brokenFlags {
+		if failed {
+			broken = append(broken, quotes[i])
+		}
+	}
 	return good, broken
 }
 
-// fetchSource — GET the pair from source s (the only provider-specific code):
-//   - frankfurter v2: {URL}/v2/rate/EGP/USD → {"rate":0.017835}
-//   - er-api:         {URL}/v6/latest/EGP   → {"result":"success","rates":{...}}
 func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate, error) {
 	var u string
 	switch s.Name {
-	case "frankfurter":
+	case SourceFrankfurter:
 		u = fmt.Sprintf("%s/v2/rate/%s/%s", s.URL, c.base, quote)
-	case "er-api":
+	case SourceERAPI:
 		u = fmt.Sprintf("%s/v6/latest/%s", s.URL, c.base)
 	default:
 		return Rate{}, fmt.Errorf("unknown rate source adapter %q: %w", s.Name, ErrUnavailable)
@@ -145,8 +158,14 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 	}
 
 	var payload struct {
-		Rate  json.Number    `json:"rate"`  // frankfurter v2
-		Rates map[string]any `json:"rates"` // er-api
+		Date               string                 `json:"date"`
+		Base               string                 `json:"base"`
+		Quote              string                 `json:"quote"`
+		Result             ProviderResult         `json:"result"`
+		BaseCode           string                 `json:"base_code"`
+		TimeLastUpdateUnix int64                  `json:"time_last_update_unix"`
+		Rate               json.Number            `json:"rate"`
+		Rates              map[string]json.Number `json:"rates"`
 	}
 	dec := json.NewDecoder(res.Body)
 	dec.UseNumber()
@@ -155,17 +174,31 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 	}
 
 	var num json.Number
+	var asOf time.Time
 	switch s.Name {
-	case "frankfurter":
+	case SourceFrankfurter:
+		if !strings.EqualFold(payload.Base, c.base) || !strings.EqualFold(payload.Quote, quote) {
+			return Rate{}, fmt.Errorf("%w: source %s returned the wrong currency pair", ErrUnavailable, s.Name)
+		}
 		num = payload.Rate
-	case "er-api":
-		raw, ok := payload.Rates[quote]
-		n, isNumber := raw.(json.Number)
-		if !ok || !isNumber {
+		asOf, err = time.Parse("2006-01-02", payload.Date)
+		if err != nil {
+			return Rate{}, fmt.Errorf("%w: source %s returned an invalid date", ErrUnavailable, s.Name)
+		}
+	case SourceERAPI:
+		if payload.Result == ProviderResultError {
+			return Rate{}, fmt.Errorf("%w: source %s reported failure", ErrUnavailable, s.Name)
+		}
+		if payload.Result != ProviderResultSuccess || !strings.EqualFold(payload.BaseCode, c.base) || payload.TimeLastUpdateUnix <= 0 {
+			return Rate{}, fmt.Errorf("%w: source %s returned invalid rate metadata", ErrUnavailable, s.Name)
+		}
+		n, ok := payload.Rates[quote]
+		if !ok {
 			num = json.Number("")
 		} else {
 			num = n
 		}
+		asOf = time.Unix(payload.TimeLastUpdateUnix, 0).UTC()
 	}
 	if num.String() == "" {
 		return Rate{}, fmt.Errorf("%w: no rate for %q from source %s", ErrUnavailable, quote, s.Name)
@@ -179,12 +212,12 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 		Value:     num.String(),
 		Source:    s.Name,
 		FetchedAt: time.Now().UTC(),
+		AsOf:      asOf.UTC(),
 	}, nil
 }
 
-// Convert — total cents × exact rate text → integer cents, half-up once.
-func Convert(totalCents int64, r Rate) (int64, error) {
-	if totalCents <= 0 {
+func Convert(totalMinor int64, baseCode, quoteCode string, r Rate) (int64, error) {
+	if totalMinor <= 0 {
 		return 0, fmt.Errorf("non-positive total for conversion: %w", ErrUnavailable)
 	}
 	rat, ok := new(big.Rat).SetString(r.Value)
@@ -192,18 +225,27 @@ func Convert(totalCents int64, r Rate) (int64, error) {
 		return 0, fmt.Errorf("bad rate %q: %w", r.Value, ErrUnavailable)
 	}
 
-	exact := new(big.Rat).Mul(rat, new(big.Rat).SetInt64(totalCents))
-	q, rem := new(big.Int).QuoRem(exact.Num(), exact.Denom(), new(big.Int))
-	twice := new(big.Int).Abs(new(big.Int).Lsh(rem, 1))
-	if twice.Cmp(exact.Denom()) >= 0 {
-		if exact.Sign() >= 0 {
-			q.Add(q, big.NewInt(1))
-		} else {
-			q.Sub(q, big.NewInt(1))
-		}
+	baseScale, err := MinorUnitScale(baseCode)
+	if err != nil {
+		return 0, err
 	}
-	if !q.IsInt64() {
+	quoteScale, err := MinorUnitScale(quoteCode)
+	if err != nil {
+		return 0, err
+	}
+
+	exact := new(big.Rat).Mul(rat, new(big.Rat).SetInt64(totalMinor))
+	shift := quoteScale - baseScale
+	if shift > 0 {
+		factor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(shift)), nil)
+		exact.Mul(exact, new(big.Rat).SetInt(factor))
+	} else if shift < 0 {
+		factor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(-shift)), nil)
+		exact.Quo(exact, new(big.Rat).SetInt(factor))
+	}
+	minor, ok := new(big.Int).SetString(exact.FloatString(0), 10)
+	if !ok || !minor.IsInt64() {
 		return 0, fmt.Errorf("converted amount overflows int64: %w", ErrUnavailable)
 	}
-	return q.Int64(), nil
+	return minor.Int64(), nil
 }
