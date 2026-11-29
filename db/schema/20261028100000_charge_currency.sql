@@ -1,6 +1,4 @@
 -- +goose Up
--- ADR-022: the charge snapshot. All-or-none enforced by CHECK:
--- converted orders carry ALL five fields; base-currency checkouts carry none.
 ALTER TABLE orders
     ADD COLUMN charge_currency         TEXT NULL,
     ADD COLUMN charge_amount_cents     BIGINT NULL CHECK (charge_amount_cents > 0),
