@@ -11,11 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ahmed-wassim/wassimo-order/internal/app"
 	"github.com/ahmed-wassim/wassimo-order/internal/cart"
 	"github.com/ahmed-wassim/wassimo-order/internal/catalog"
 	"github.com/ahmed-wassim/wassimo-order/internal/config"
 	"github.com/ahmed-wassim/wassimo-order/internal/currency"
 	"github.com/ahmed-wassim/wassimo-order/internal/events"
+	"github.com/ahmed-wassim/wassimo-order/internal/httpapi"
 	"github.com/ahmed-wassim/wassimo-order/internal/order"
 	"github.com/ahmed-wassim/wassimo-order/internal/payment"
 )
@@ -24,6 +26,18 @@ func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("config: %v", err)
+	}
+	baseScale, err := currency.MinorUnitScale(cfg.BaseCurrency)
+	if err != nil {
+		log.Fatalf("config: invalid base currency %q: %v", cfg.BaseCurrency, err)
+	}
+	if baseScale != 2 {
+		log.Fatalf("config: base currency %q must use two minor-unit digits", cfg.BaseCurrency)
+	}
+	for _, code := range append(cfg.QuoteCurrencies, cfg.ChargeCurrencies...) {
+		if _, err := currency.MinorUnitScale(code); err != nil {
+			log.Fatalf("config: invalid currency %q: %v", code, err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -41,9 +55,6 @@ func main() {
 			Name: cfg.FallbackSource, URL: cfg.FallbackURL,
 		})
 	}
-	if len(sources) == 0 {
-		log.Fatalf("config: at least one rate source is required")
-	}
 	for _, s := range sources {
 		if !currency.KnownSource(s.Name) {
 			log.Fatalf("config: unknown rate source adapter %q", s.Name)
@@ -51,30 +62,13 @@ func main() {
 	}
 	rateClient := currency.New(cfg.BaseCurrency, cfg.QuoteCurrencies, sources, cfg.RateTimeout)
 
-	store := order.NewStore(pool, cart.New(cfg.CartURL), catalog.New(cfg.CatalogURL),
+	store := order.NewStore(pool)
+	orderService := app.NewOrderService(store, cart.New(cfg.CartURL), catalog.New(cfg.CatalogURL),
 		rateClient, cfg.BaseCurrency, cfg.ChargeCurrencies)
-	h := order.NewHandlers(store, pool)
 
-	r := http.NewServeMux()
-	r.HandleFunc("/health", h.Health)
-	r.HandleFunc("/ready", h.Ready)
-	r.HandleFunc("/rates", h.Rates)
-
-	payEnabled := false
-	if cfg.PaymentURL != "" && cfg.PaymentAPIKey != "" {
-		payClient := payment.NewClient(cfg.PaymentURL, cfg.PaymentAPIKey)
-		payHandlers := payment.NewHandlers(payClient, store)
-		r.HandleFunc("GET /pay-options", payHandlers.Options)
-		r.HandleFunc("POST /orders/{id}/pay", payHandlers.Pay)
-		r.HandleFunc("GET /orders/{id}/payment", payHandlers.Status)
-		r.HandleFunc("POST /orders/{id}/payment/resolve", payHandlers.Resolve)
-		r.HandleFunc("POST /orders/{id}/refunds", payHandlers.Refund)
-		r.HandleFunc("POST /orders/{id}/refunds/{rid}/resolve", payHandlers.ResolveRefund)
-		payEnabled = true
-	}
-
-	r.Handle("/orders", h.Routes())
-	r.Handle("/orders/", h.Routes())
+	payClient := payment.NewClient(cfg.PaymentURL, cfg.PaymentAPIKey)
+	paymentFlow := app.NewPaymentService(payClient, store)
+	r := httpapi.New(orderService, payClient, paymentFlow, pool).Routes()
 
 	appCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -85,8 +79,8 @@ func main() {
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: r}
 	go func() {
-		log.Printf("order listening on :%s cart=%s catalog=%s sources=%v (base=%s) broker=%v pay=%v",
-			cfg.Port, cfg.CartURL, cfg.CatalogURL, sources, cfg.BaseCurrency, cfg.RabbitURL != "", payEnabled)
+		log.Printf("order listening on :%s cart=%s catalog=%s sources=%v (base=%s) broker=%v",
+			cfg.Port, cfg.CartURL, cfg.CatalogURL, sources, cfg.BaseCurrency, cfg.RabbitURL != "")
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal(err)
 		}
