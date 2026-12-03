@@ -13,3 +13,14 @@ Creating an order reads the user's cart, checks item availability and prices aga
 
 Payment attempts are stored locally so a retry can reuse its payment-service idempotency key and a late event can be checked against the exact payment, reference, amount, and currency. Customer details are not stored with the attempt.
 
+## Restaurant workflow
+
+Orders snapshot `restaurant_id` from catalog at checkout. A restaurant user's
+JWT carries a `restaurant_id` claim; the gateway turns it into
+`X-Restaurant-Id`, and every `/restaurant/orders*` read/write is scoped to it.
+The status machine is `paid → accepted|rejected → preparing → ready`, gated by
+`orders.accept/reject/prepare/ready`. Each restaurant transition writes the
+status and its `order.*` event to `order_outbox` in one transaction; a
+background publisher sends them to `wassimo.events` with publisher confirms
+and retries. The contract is `steps/restaurant/00-contract/CONTRACT.md`.
+
