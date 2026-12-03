@@ -75,6 +75,7 @@ func main() {
 
 	if cfg.RabbitURL != "" {
 		go events.Run(appCtx, cfg.RabbitURL, store.ConsumePaymentEvent)
+		go events.RunPublisher(appCtx, cfg.RabbitURL, pool)
 	}
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: r}
