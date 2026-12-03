@@ -122,6 +122,18 @@ func (s *OrderService) Cancel(ctx context.Context, userID, orderID int64) (*orde
 	return s.store.Transition(ctx, orderID, userID, order.OrderCancelled)
 }
 
+func (s *OrderService) RestaurantList(ctx context.Context, restaurantID int64, status string) ([]order.Order, error) {
+	return s.store.ListRestaurant(ctx, restaurantID, status)
+}
+
+func (s *OrderService) RestaurantGet(ctx context.Context, restaurantID, orderID int64) (*order.Order, error) {
+	return s.store.GetForRestaurant(ctx, restaurantID, orderID)
+}
+
+func (s *OrderService) RestaurantTransition(ctx context.Context, restaurantID, orderID int64, next order.OrderStatus) (*order.Order, error) {
+	return s.store.RestaurantTransition(ctx, restaurantID, orderID, next)
+}
+
 func (s *OrderService) Rates(ctx context.Context) ([]currency.Rate, []string) {
 	return s.rates.QuoteAll(ctx)
 }
