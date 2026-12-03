@@ -31,12 +31,12 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (*Order, error) {
 	defer tx.Rollback(ctx)
 	var orderID int64
 	err = tx.QueryRow(ctx,
-		`INSERT INTO orders (user_id, branch_id, status, total_cents, currency,
+		`INSERT INTO orders (user_id, branch_id, restaurant_id, status, total_cents, currency,
 		                     idempotency_key, charge_currency, charge_amount_minor,
 		                     exchange_rate_used, exchange_rate_source, exchange_rate_fetched_at,
 		                     exchange_rate_as_of)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		in.UserID, in.BranchID, OrderPending, in.Total, in.Currency, in.IdempotencyKey,
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+		in.UserID, in.BranchID, in.RestaurantID, OrderPending, in.Total, in.Currency, in.IdempotencyKey,
 		in.ChargeCurrency, in.ChargeAmountMinor, in.ExchangeRateUsed, in.ExchangeRateSource,
 		in.ExchangeRateFetchedAt, in.ExchangeRateAsOf,
 	).Scan(&orderID)
@@ -118,19 +118,36 @@ func scanSnapshot(o *Order, chargeCurrency sql.NullString, amountMinor sql.NullI
 }
 
 func (s *Store) Get(ctx context.Context, userID, orderID int64) (*Order, error) {
+	return s.getByID(ctx, orderID, &userID, nil)
+}
+
+// getByID is the one read path for an order. Exactly one scope is supplied:
+// a customer owner (userID) or a restaurant scope (restaurantID). Keeping the
+// scope in the WHERE clause makes foreign ids unenumerable, like cart lines.
+func (s *Store) getByID(ctx context.Context, orderID int64, userID, restaurantID *int64) (*Order, error) {
+	query := `SELECT id, user_id, branch_id, COALESCE(restaurant_id,0), status, total_cents, currency,
+	                 charge_currency, charge_amount_minor, exchange_rate_used, exchange_rate_source,
+	                 exchange_rate_fetched_at, exchange_rate_as_of,
+	                 paid_at, payment_id
+	          FROM orders WHERE id=$1`
+	args := []any{orderID}
+	if userID != nil {
+		query += ` AND user_id=$2`
+		args = append(args, *userID)
+	}
+	if restaurantID != nil {
+		query += ` AND COALESCE(restaurant_id,0)=$2`
+		args = append(args, *restaurantID)
+	}
+
 	var o Order
 	var chargeCurrency sql.NullString
 	var amountMinor sql.NullInt64
 	var rate, source sql.NullString
 	var fetched, asOf, paidAt sql.NullTime
 	var paymentID sql.NullString
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, branch_id, status, total_cents, currency,
-		        charge_currency, charge_amount_minor, exchange_rate_used, exchange_rate_source,
-		        exchange_rate_fetched_at, exchange_rate_as_of,
-		        paid_at, payment_id
-		 FROM orders WHERE id=$1 AND user_id=$2`, orderID, userID,
-	).Scan(&o.ID, &o.UserID, &o.BranchID, &o.Status, &o.Total, &o.Currency,
+	err := s.pool.QueryRow(ctx, query, args...).Scan(
+		&o.ID, &o.UserID, &o.BranchID, &o.RestaurantID, &o.Status, &o.Total, &o.Currency,
 		&chargeCurrency, &amountMinor, &rate, &source, &fetched, &asOf, &paidAt, &paymentID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

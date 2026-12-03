@@ -11,12 +11,13 @@ import (
 )
 
 type Item struct {
-	ID          int64  `json:"id"`
-	BranchID    int64  `json:"branch_id"`
-	Name        string `json:"name"`
-	PriceCents  int    `json:"price_cents"`
-	Currency    string `json:"currency"`
-	IsAvailable bool   `json:"is_available"`
+	ID           int64  `json:"id"`
+	BranchID     int64  `json:"branch_id"`
+	RestaurantID int64  `json:"restaurant_id"`
+	Name         string `json:"name"`
+	PriceCents   int    `json:"price_cents"`
+	Currency     string `json:"currency"`
+	IsAvailable  bool   `json:"is_available"`
 }
 
 type Client struct {

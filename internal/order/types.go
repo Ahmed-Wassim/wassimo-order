@@ -35,13 +35,14 @@ type OrderItem struct {
 }
 
 type Order struct {
-	ID       int64       `json:"id"`
-	UserID   int64       `json:"user_id"`
-	BranchID int64       `json:"branch_id"`
-	Status   OrderStatus `json:"status"`
-	Items    []OrderItem `json:"items"`
-	Total    int64       `json:"total_cents"`
-	Currency string      `json:"currency"`
+	ID           int64       `json:"id"`
+	UserID       int64       `json:"user_id"`
+	BranchID     int64       `json:"branch_id"`
+	RestaurantID int64       `json:"restaurant_id"`
+	Status       OrderStatus `json:"status"`
+	Items        []OrderItem `json:"items"`
+	Total        int64       `json:"total_cents"`
+	Currency     string      `json:"currency"`
 
 	ChargeCurrency        *string    `json:"charge_currency,omitempty"`
 	ChargeAmountMinor     *int64     `json:"charge_amount_minor,omitempty"`
@@ -70,6 +71,7 @@ type PaymentAttempt struct {
 type CreateInput struct {
 	UserID                int64
 	BranchID              int64
+	RestaurantID          int64
 	IdempotencyKey        string
 	Items                 []OrderItem
 	Total                 int64

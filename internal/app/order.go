@@ -59,6 +59,7 @@ func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn s
 
 	items := make([]order.OrderItem, 0, len(cartSnapshot.Items))
 	var total int64
+	var restaurantID int64
 	for _, cartItem := range cartSnapshot.Items {
 		item, ok := truth[cartItem.CatalogItemID]
 		if !ok || !item.IsAvailable {
@@ -67,7 +68,12 @@ func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn s
 		if item.PriceCents != cartItem.PriceCents || item.Currency != cartItem.Currency || item.Name != cartItem.Name {
 			return nil, order.ErrPriceMoved
 		}
-		if item.BranchID != cartSnapshot.BranchID {
+		if item.BranchID != cartSnapshot.BranchID || item.RestaurantID <= 0 {
+			return nil, order.ErrBranchChanged
+		}
+		if restaurantID == 0 {
+			restaurantID = item.RestaurantID
+		} else if item.RestaurantID != restaurantID {
 			return nil, order.ErrBranchChanged
 		}
 		items = append(items, order.OrderItem{
@@ -86,8 +92,8 @@ func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn s
 	}
 
 	input := order.CreateInput{
-		UserID: userID, BranchID: cartSnapshot.BranchID, IdempotencyKey: key,
-		Items: items, Total: total, Currency: base,
+		UserID: userID, BranchID: cartSnapshot.BranchID, RestaurantID: restaurantID,
+		IdempotencyKey: key, Items: items, Total: total, Currency: base,
 	}
 	if charge != base {
 		rate, err := s.rates.Latest(ctx, charge)
