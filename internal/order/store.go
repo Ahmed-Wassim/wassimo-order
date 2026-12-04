@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,11 +52,11 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (*Order, error) {
 		`INSERT INTO orders (user_id, branch_id, restaurant_id, status, total_cents, currency,
 		                     idempotency_key, charge_currency, charge_amount_minor,
 		                     exchange_rate_used, exchange_rate_source, exchange_rate_fetched_at,
-		                     exchange_rate_as_of)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+		                     exchange_rate_as_of, delivery_address)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		in.UserID, in.BranchID, in.RestaurantID, OrderPending, in.Total, in.Currency, in.IdempotencyKey,
 		in.ChargeCurrency, in.ChargeAmountMinor, in.ExchangeRateUsed, in.ExchangeRateSource,
-		in.ExchangeRateFetchedAt, in.ExchangeRateAsOf,
+		in.ExchangeRateFetchedAt, in.ExchangeRateAsOf, in.DeliveryAddress,
 	).Scan(&orderID)
 	if err != nil {
 		if isDuplicateKey(err) {
@@ -92,7 +93,7 @@ func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, e
 	if in.ChargeCurrency != nil {
 		charge = *in.ChargeCurrency
 	}
-	if sameItems(original, in) && original.chargedCurrency() == charge {
+	if sameRequest(original, in) && original.chargedCurrency() == charge {
 		return original, nil
 	}
 	return nil, ErrKeyConflict
@@ -140,11 +141,12 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 	var current OrderStatus
 	var userID, branchID, total int64
 	var currency string
+	var addressJSON []byte
 	err = tx.QueryRow(ctx,
-		`SELECT status, user_id, branch_id, total_cents, currency
+		`SELECT status, user_id, branch_id, total_cents, currency, delivery_address
 		 FROM orders WHERE id=$1 AND COALESCE(restaurant_id,0)=$2 FOR UPDATE`,
 		orderID, restaurantID,
-	).Scan(&current, &userID, &branchID, &total, &currency)
+	).Scan(&current, &userID, &branchID, &total, &currency, &addressJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoOrder
 	}
@@ -162,14 +164,19 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 		return nil, fmt.Errorf("move order: %w", err)
 	}
 
+	var eventAddress json.RawMessage
+	if next == OrderReady {
+		eventAddress = json.RawMessage(addressJSON)
+	}
 	payload, err := json.Marshal(events.OrderStatusPayload{
-		OrderID:      orderID,
-		UserID:       userID,
-		RestaurantID: restaurantID,
-		BranchID:     branchID,
-		Status:       string(next),
-		TotalCents:   total,
-		Currency:     currency,
+		OrderID:         orderID,
+		UserID:          userID,
+		RestaurantID:    restaurantID,
+		BranchID:        branchID,
+		Status:          string(next),
+		TotalCents:      total,
+		Currency:        currency,
+		DeliveryAddress: eventAddress,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode order event: %w", err)
@@ -205,7 +212,7 @@ func scanSnapshot(o *Order, chargeCurrency sql.NullString, amountMinor sql.NullI
 const orderColumns = `id, user_id, branch_id, COALESCE(restaurant_id,0), status, total_cents, currency,
 	charge_currency, charge_amount_minor, exchange_rate_used, exchange_rate_source,
 	exchange_rate_fetched_at, exchange_rate_as_of,
-	paid_at, payment_id`
+	paid_at, payment_id, delivery_address`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -218,9 +225,11 @@ func scanOrderRow(row rowScanner) (*Order, error) {
 	var rate, source sql.NullString
 	var fetched, asOf, paidAt sql.NullTime
 	var paymentID sql.NullString
+	var address *DeliveryAddress
 	err := row.Scan(
 		&o.ID, &o.UserID, &o.BranchID, &o.RestaurantID, &o.Status, &o.Total, &o.Currency,
-		&chargeCurrency, &amountMinor, &rate, &source, &fetched, &asOf, &paidAt, &paymentID)
+		&chargeCurrency, &amountMinor, &rate, &source, &fetched, &asOf, &paidAt, &paymentID,
+		&address)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNoOrder
@@ -234,6 +243,7 @@ func scanOrderRow(row rowScanner) (*Order, error) {
 	if paymentID.Valid {
 		o.PaymentID = &paymentID.String
 	}
+	o.DeliveryAddress = address
 	return &o, nil
 }
 
@@ -355,8 +365,9 @@ func (s *Store) getByKey(ctx context.Context, userID int64, key string) (*Order,
 	return s.Get(ctx, userID, id)
 }
 
-func sameItems(o *Order, in CreateInput) bool {
-	if o.BranchID != in.BranchID || len(o.Items) != len(in.Items) {
+func sameRequest(o *Order, in CreateInput) bool {
+	if o.BranchID != in.BranchID || !reflect.DeepEqual(o.DeliveryAddress, in.DeliveryAddress) ||
+		len(o.Items) != len(in.Items) {
 		return false
 	}
 	byID := make(map[int64]OrderItem, len(o.Items))

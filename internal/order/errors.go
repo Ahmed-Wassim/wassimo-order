@@ -13,6 +13,7 @@ var (
 	ErrKeyConflict            = errors.New("idempotency conflict")
 	ErrRateUnavailable        = errors.New("exchange rate unavailable")
 	ErrBadCurrency            = errors.New("unsupported currency")
+	ErrBadAddress             = errors.New("invalid delivery_address")
 	ErrPaymentAttemptConflict = errors.New("payment attempt request conflict")
 	ErrPaymentEventMismatch   = errors.New("payment event does not match an order attempt")
 )

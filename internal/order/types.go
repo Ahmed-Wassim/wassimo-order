@@ -35,21 +35,21 @@ type OrderItem struct {
 }
 
 type Order struct {
-	ID           int64       `json:"id"`
-	UserID       int64       `json:"user_id"`
-	BranchID     int64       `json:"branch_id"`
-	RestaurantID int64       `json:"restaurant_id"`
-	Status       OrderStatus `json:"status"`
-	Items        []OrderItem `json:"items"`
-	Total        int64       `json:"total_cents"`
-	Currency     string      `json:"currency"`
-
-	ChargeCurrency        *string    `json:"charge_currency,omitempty"`
-	ChargeAmountMinor     *int64     `json:"charge_amount_minor,omitempty"`
-	ExchangeRateUsed      *string    `json:"exchange_rate_used,omitempty"`
-	ExchangeRateSource    *string    `json:"exchange_rate_source,omitempty"`
-	ExchangeRateFetchedAt *time.Time `json:"exchange_rate_fetched_at,omitempty"`
-	ExchangeRateAsOf      *time.Time `json:"exchange_rate_as_of,omitempty"`
+	ID                    int64            `json:"id"`
+	UserID                int64            `json:"user_id"`
+	BranchID              int64            `json:"branch_id"`
+	RestaurantID          int64            `json:"restaurant_id"`
+	Status                OrderStatus      `json:"status"`
+	Items                 []OrderItem      `json:"items"`
+	Total                 int64            `json:"total_cents"`
+	Currency              string           `json:"currency"`
+	DeliveryAddress       *DeliveryAddress `json:"delivery_address,omitempty"`
+	ChargeCurrency        *string          `json:"charge_currency,omitempty"`
+	ChargeAmountMinor     *int64           `json:"charge_amount_minor,omitempty"`
+	ExchangeRateUsed      *string          `json:"exchange_rate_used,omitempty"`
+	ExchangeRateSource    *string          `json:"exchange_rate_source,omitempty"`
+	ExchangeRateFetchedAt *time.Time       `json:"exchange_rate_fetched_at,omitempty"`
+	ExchangeRateAsOf      *time.Time       `json:"exchange_rate_as_of,omitempty"`
 
 	PaidAt    *time.Time `json:"paid_at,omitempty"`
 	PaymentID *string    `json:"payment_id,omitempty"`
@@ -76,6 +76,7 @@ type CreateInput struct {
 	Items                 []OrderItem
 	Total                 int64
 	Currency              string
+	DeliveryAddress       *DeliveryAddress
 	ChargeCurrency        *string
 	ChargeAmountMinor     *int64
 	ExchangeRateUsed      *string

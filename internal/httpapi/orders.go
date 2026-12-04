@@ -26,6 +26,8 @@ func failOrder(w http.ResponseWriter, err error) {
 		respond(w, 422, map[string]string{"error": err.Error()})
 	case errors.Is(err, order.ErrBadCurrency):
 		respond(w, 422, map[string]string{"error": "unsupported currency"})
+	case errors.Is(err, order.ErrBadAddress):
+		respond(w, 422, map[string]string{"error": "invalid delivery_address"})
 	case errors.Is(err, order.ErrRateUnavailable):
 		respond(w, 503, map[string]string{"error": "rate unavailable"})
 	case errors.Is(err, order.ErrNoOrder):
@@ -48,14 +50,15 @@ func (h *OrderHandlers) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Key      string `json:"idempotency_key"`
-		Currency string `json:"currency"`
+		Key      string                 `json:"idempotency_key"`
+		Currency string                 `json:"currency"`
+		Address  *order.DeliveryAddress `json:"delivery_address"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Key == "" {
 		respond(w, 400, map[string]string{"error": "idempotency_key required"})
 		return
 	}
-	created, err := h.orders.Create(r.Context(), owner, in.Key, in.Currency)
+	created, err := h.orders.Create(r.Context(), owner, in.Key, in.Currency, in.Address)
 	if err != nil {
 		failOrder(w, err)
 		return

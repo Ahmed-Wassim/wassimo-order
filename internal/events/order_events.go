@@ -1,5 +1,7 @@
 package events
 
+import "encoding/json"
+
 // Order workflow events (Slice 5). Names follow the payment precedent:
 // <aggregate>.<past-tense fact>, lowercase, dots as topic segments.
 const (
@@ -12,13 +14,14 @@ const (
 // OrderStatusPayload is the fact a consumer needs to act without calling
 // order back. Money stays integer minor units, like every other event.
 type OrderStatusPayload struct {
-	OrderID      int64  `json:"order_id"`
-	UserID       int64  `json:"user_id"`
-	RestaurantID int64  `json:"restaurant_id"`
-	BranchID     int64  `json:"branch_id"`
-	Status       string `json:"status"`
-	TotalCents   int64  `json:"total_cents"`
-	Currency     string `json:"currency"`
+	OrderID         int64           `json:"order_id"`
+	UserID          int64           `json:"user_id"`
+	RestaurantID    int64           `json:"restaurant_id"`
+	BranchID        int64           `json:"branch_id"`
+	Status          string          `json:"status"`
+	TotalCents      int64           `json:"total_cents"`
+	Currency        string          `json:"currency"`
+	DeliveryAddress json.RawMessage `json:"delivery_address,omitempty"`
 }
 
 // OrderEventType maps an order status to the event that announces it. Only

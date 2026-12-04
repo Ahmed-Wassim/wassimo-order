@@ -31,7 +31,10 @@ func NewOrderService(store *order.Store, carts *cart.Client, catalog *catalog.Cl
 	}
 }
 
-func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn string) (*order.Order, error) {
+func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn string, address *order.DeliveryAddress) (*order.Order, error) {
+	if err := address.Validate(); err != nil {
+		return nil, err
+	}
 	charge := strings.ToUpper(strings.TrimSpace(chargeIn))
 	if charge == "" {
 		charge = s.base
@@ -94,6 +97,7 @@ func (s *OrderService) Create(ctx context.Context, userID int64, key, chargeIn s
 	input := order.CreateInput{
 		UserID: userID, BranchID: cartSnapshot.BranchID, RestaurantID: restaurantID,
 		IdempotencyKey: key, Items: items, Total: total, Currency: base,
+		DeliveryAddress: address,
 	}
 	if charge != base {
 		rate, err := s.rates.Latest(ctx, charge)
