@@ -2,10 +2,12 @@ package order
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,15 +46,16 @@ func (s *Store) consumePaymentSucceeded(ctx context.Context, env events.Envelope
 		return nil
 	}
 
-	var attemptID, orderID int64
+	var attemptID, orderID, userID, totalCents int64
 	var expectedAmount int64
-	var expectedCurrency, expectedReference string
+	var expectedCurrency, expectedReference, currency string
 	var status OrderStatus
 	err = tx.QueryRow(ctx, `SELECT a.id, a.order_id, a.amount_minor, a.currency,
-		a.payment_reference, o.status FROM order_payment_attempts a
+		a.payment_reference, o.status, o.user_id, o.total_cents, o.currency
+		FROM order_payment_attempts a
 		JOIN orders o ON o.id=a.order_id WHERE a.payment_id::text=$1 FOR UPDATE OF o`,
 		env.Payload.PaymentID).Scan(&attemptID, &orderID, &expectedAmount,
-		&expectedCurrency, &expectedReference, &status)
+		&expectedCurrency, &expectedReference, &status, &userID, &totalCents, &currency)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: payment %s is not linked to an order", ErrPaymentEventMismatch, env.Payload.PaymentID)
 	}
@@ -69,18 +72,47 @@ func (s *Store) consumePaymentSucceeded(ctx context.Context, env events.Envelope
 		return ErrStoreDown
 	}
 
-	tag, err = tx.Exec(ctx,
+	var paidAt time.Time
+	err = tx.QueryRow(ctx,
 		`UPDATE orders SET status=$1, paid_at=NOW(), payment_id=$2, updated_at=NOW()
-		 WHERE id=$3 AND status=$4`, OrderPaid, env.Payload.PaymentID, orderID, OrderPending)
-	if err != nil {
-		return ErrStoreDown
-	}
-	if tag.RowsAffected() == 0 {
+		 WHERE id=$3 AND status=$4
+		 RETURNING paid_at`,
+		OrderPaid, env.Payload.PaymentID, orderID, OrderPending).Scan(&paidAt)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		log.Printf("events: event %s: order %d status '%s' refuses '%s' — attempt recorded",
 			env.EventID, orderID, status, OrderPaid)
+	case err != nil:
+		return ErrStoreDown
+	default:
+		if err := enqueueOrderPaid(ctx, tx, orderID, userID, totalCents, currency, paidAt); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit(ctx)
+}
+
+func enqueueOrderPaid(ctx context.Context, tx pgx.Tx, orderID, userID, totalCents int64, currency string, paidAt time.Time) error {
+	payload, err := json.Marshal(events.OrderPaidPayload{
+		OrderID:    orderID,
+		UserID:     userID,
+		Status:     string(OrderPaid),
+		TotalCents: totalCents,
+		Currency:   currency,
+		PaidAt:     paidAt.UTC(),
+	})
+	if err != nil {
+		return fmt.Errorf("encode order.paid: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO order_outbox (event_type, payload, correlation_id)
+		 VALUES ($1, $2, $3)`,
+		events.EventOrderPaid, payload, fmt.Sprintf("order:%d", orderID),
+	); err != nil {
+		return fmt.Errorf("write order.paid: %w", err)
+	}
+	return nil
 }
 
 func paymentSuccessMatches(env events.Envelope, attempt PaymentAttempt) bool {

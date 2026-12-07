@@ -1,18 +1,27 @@
 package events
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
-// Order workflow events (Slice 5). Names follow the payment precedent:
-// <aggregate>.<past-tense fact>, lowercase, dots as topic segments.
 const (
 	EventOrderAccepted  = "order.accepted"
 	EventOrderRejected  = "order.rejected"
 	EventOrderPreparing = "order.preparing"
 	EventOrderReady     = "order.ready"
+	EventOrderPaid      = "order.paid"
 )
 
-// OrderStatusPayload is the fact a consumer needs to act without calling
-// order back. Money stays integer minor units, like every other event.
+type OrderPaidPayload struct {
+	OrderID    int64     `json:"order_id"`
+	UserID     int64     `json:"user_id"`
+	Status     string    `json:"status"`
+	TotalCents int64     `json:"total_cents"`
+	Currency   string    `json:"currency"`
+	PaidAt     time.Time `json:"paid_at"`
+}
+
 type OrderStatusPayload struct {
 	OrderID         int64           `json:"order_id"`
 	UserID          int64           `json:"user_id"`
@@ -24,8 +33,6 @@ type OrderStatusPayload struct {
 	DeliveryAddress json.RawMessage `json:"delivery_address,omitempty"`
 }
 
-// OrderEventType maps an order status to the event that announces it. Only
-// statuses the restaurant drives have events in this slice.
 func OrderEventType(status string) (string, bool) {
 	switch status {
 	case "accepted":
