@@ -14,12 +14,13 @@ const (
 )
 
 type OrderPaidPayload struct {
-	OrderID    int64     `json:"order_id"`
-	UserID     int64     `json:"user_id"`
-	Status     string    `json:"status"`
-	TotalCents int64     `json:"total_cents"`
-	Currency   string    `json:"currency"`
-	PaidAt     time.Time `json:"paid_at"`
+	OrderID      int64     `json:"order_id"`
+	UserID       int64     `json:"user_id"`
+	RestaurantID int64     `json:"restaurant_id"`
+	Status       string    `json:"status"`
+	TotalCents   int64     `json:"total_cents"`
+	Currency     string    `json:"currency"`
+	PaidAt       time.Time `json:"paid_at"`
 }
 
 type OrderStatusPayload struct {

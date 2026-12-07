@@ -52,16 +52,16 @@ func (s *Store) consumePaymentSucceeded(ctx context.Context, env events.Envelope
 		return nil
 	}
 	return s.withEvent(ctx, env, func(ctx context.Context, tx pgx.Tx) error {
-		var attemptID, orderID, userID, totalCents int64
+		var attemptID, orderID, userID, restaurantID, totalCents int64
 		var expectedAmount int64
 		var expectedCurrency, expectedReference, currency string
 		var status OrderStatus
 		err := tx.QueryRow(ctx, `SELECT a.id, a.order_id, a.amount_minor, a.currency,
-			a.payment_reference, o.status, o.user_id, o.total_cents, o.currency
+			a.payment_reference, o.status, o.user_id, COALESCE(o.restaurant_id,0), o.total_cents, o.currency
 			FROM order_payment_attempts a
 			JOIN orders o ON o.id=a.order_id WHERE a.payment_id::text=$1 FOR UPDATE OF o`,
 			env.Payload.PaymentID).Scan(&attemptID, &orderID, &expectedAmount,
-			&expectedCurrency, &expectedReference, &status, &userID, &totalCents, &currency)
+			&expectedCurrency, &expectedReference, &status, &userID, &restaurantID, &totalCents, &currency)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: payment %s is not linked to an order", ErrPaymentEventMismatch, env.Payload.PaymentID)
 		}
@@ -91,20 +91,21 @@ func (s *Store) consumePaymentSucceeded(ctx context.Context, env events.Envelope
 		case err != nil:
 			return ErrStoreDown
 		default:
-			return enqueueOrderPaid(ctx, tx, orderID, userID, totalCents, currency, paidAt)
+			return enqueueOrderPaid(ctx, tx, orderID, userID, restaurantID, totalCents, currency, paidAt)
 		}
 		return nil
 	})
 }
 
-func enqueueOrderPaid(ctx context.Context, tx pgx.Tx, orderID, userID, totalCents int64, currency string, paidAt time.Time) error {
+func enqueueOrderPaid(ctx context.Context, tx pgx.Tx, orderID, userID, restaurantID, totalCents int64, currency string, paidAt time.Time) error {
 	payload, err := json.Marshal(events.OrderPaidPayload{
-		OrderID:    orderID,
-		UserID:     userID,
-		Status:     string(OrderPaid),
-		TotalCents: totalCents,
-		Currency:   currency,
-		PaidAt:     paidAt.UTC(),
+		OrderID:      orderID,
+		UserID:       userID,
+		RestaurantID: restaurantID,
+		Status:       string(OrderPaid),
+		TotalCents:   totalCents,
+		Currency:     currency,
+		PaidAt:       paidAt.UTC(),
 	})
 	if err != nil {
 		return fmt.Errorf("encode order.paid: %w", err)
