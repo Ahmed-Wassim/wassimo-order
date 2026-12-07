@@ -23,9 +23,6 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// allowed is the whole order state machine. Slice 3 shipped the cancel row;
-// Slice 4 added pending→paid on payment; Slice 5 adds the restaurant rows.
-// Any pair not listed is rejected with 422, never silently applied.
 func allowed(from, next OrderStatus) bool {
 	switch {
 	case from == OrderPending && next == OrderCancelled:
@@ -99,8 +96,6 @@ func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, e
 	return nil, ErrKeyConflict
 }
 
-// Transition is the customer-owned move (cancel). Restaurant moves go through
-// RestaurantTransition, which scopes by restaurant and writes the outbox row.
 func (s *Store) Transition(ctx context.Context, orderID, userID int64, next OrderStatus) (*Order, error) {
 	var current OrderStatus
 	err := s.pool.QueryRow(ctx,
@@ -123,9 +118,6 @@ func (s *Store) Transition(ctx context.Context, orderID, userID int64, next Orde
 	return s.Get(ctx, userID, orderID)
 }
 
-// RestaurantTransition changes a status and writes the matching order.* event
-// in the same transaction. Either both land or neither does; the publisher is
-// a separate, retrying reader of order_outbox.
 func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID int64, next OrderStatus) (*Order, error) {
 	eventType, ok := events.OrderEventType(string(next))
 	if !ok {
@@ -255,9 +247,6 @@ func (s *Store) GetForRestaurant(ctx context.Context, restaurantID, orderID int6
 	return s.getByID(ctx, orderID, nil, &restaurantID)
 }
 
-// getByID is the one read path for an order. Exactly one scope is supplied:
-// a customer owner (userID) or a restaurant scope (restaurantID). Keeping the
-// scope in the WHERE clause makes foreign ids unenumerable, like cart lines.
 func (s *Store) getByID(ctx context.Context, orderID int64, userID, restaurantID *int64) (*Order, error) {
 	query := `SELECT ` + orderColumns + ` FROM orders WHERE id=$1`
 	args := []any{orderID}
@@ -285,8 +274,6 @@ func (s *Store) getByID(ctx context.Context, orderID int64, userID, restaurantID
 	return o, nil
 }
 
-// ListRestaurant returns the restaurant's orders, newest first. status may be
-// empty (all) or one of the known order statuses.
 func (s *Store) ListRestaurant(ctx context.Context, restaurantID int64, status string) ([]Order, error) {
 	query := `SELECT ` + orderColumns + ` FROM orders WHERE COALESCE(restaurant_id,0)=$1`
 	args := []any{restaurantID}

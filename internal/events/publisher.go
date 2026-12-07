@@ -13,7 +13,7 @@ import (
 
 const (
 	outboxPoll     = time.Second
-	outboxClaimTTL = 30 // seconds; stale claims are retried after this
+	outboxClaimTTL = 30
 )
 
 type outboxRow struct {
@@ -37,8 +37,6 @@ type outboxEnvelope struct {
 	Payload       json.RawMessage `json:"payload"`
 }
 
-// RunPublisher drains order_outbox into the shared topic exchange. It runs
-// beside the payment consumer; the two share the broker but not a queue.
 func RunPublisher(ctx context.Context, url string, pool *pgxpool.Pool) {
 	for {
 		if ctx.Err() != nil {

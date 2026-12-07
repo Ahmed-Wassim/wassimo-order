@@ -49,8 +49,6 @@ func (a *API) Routes() *http.ServeMux {
 	r.HandleFunc("POST /orders/{id}/refunds", a.payments.Refund)
 	r.HandleFunc("POST /orders/{id}/refunds/{rid}/resolve", a.payments.ResolveRefund)
 
-	// Restaurant workflow (Slice 5). Scoped by X-Restaurant-Id from the JWT;
-	// permission names come from the same verified token.
 	r.HandleFunc("GET /restaurant/orders", a.orders.RestaurantList)
 	r.HandleFunc("GET /restaurant/orders/{id}", a.orders.RestaurantGet)
 	r.HandleFunc("POST /restaurant/orders/{id}/accept", a.orders.Accept)

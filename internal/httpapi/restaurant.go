@@ -17,8 +17,6 @@ func hasPermission(r *http.Request, want string) bool {
 	return false
 }
 
-// restaurantScope reads the gateway-set headers. Direct callers cannot forge
-// X-Restaurant-Id: RequireAuth deletes it and rewrites it from the verified JWT.
 func restaurantScope(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	if _, err := ownerID(r); err != nil {
 		respond(w, 401, map[string]string{"error": "unauthenticated"})
