@@ -25,8 +25,6 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 func allowed(from, next OrderStatus) bool {
 	switch {
-	case from == OrderPending && next == OrderCancelled:
-		return true
 	case from == OrderPaid && (next == OrderAccepted || next == OrderRejected):
 		return true
 	case from == OrderAccepted && next == OrderPreparing:
@@ -96,24 +94,27 @@ func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, e
 	return nil, ErrKeyConflict
 }
 
-func (s *Store) Transition(ctx context.Context, orderID, userID int64, next OrderStatus) (*Order, error) {
-	var current OrderStatus
-	err := s.pool.QueryRow(ctx,
-		`SELECT status FROM orders WHERE id=$1 AND user_id=$2`, orderID, userID,
-	).Scan(&current)
+func (s *Store) Cancel(ctx context.Context, userID, orderID int64) (*Order, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE orders SET status=$1, updated_at=NOW()
+		 WHERE id=$2 AND user_id=$3 AND status=$4`,
+		OrderCancelled, orderID, userID, OrderPending,
+	)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrStoreDown
+	}
+	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := s.pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM orders WHERE id=$1 AND user_id=$2)`,
+			orderID, userID,
+		).Scan(&exists); err != nil {
+			return nil, ErrStoreDown
+		}
+		if !exists {
 			return nil, ErrNoOrder
 		}
-		return nil, fmt.Errorf("read status: %w", err)
-	}
-	if !allowed(current, next) {
 		return nil, ErrBadMove
-	}
-	if _, err := s.pool.Exec(ctx,
-		`UPDATE orders SET status=$1, updated_at=NOW() WHERE id=$2`, next, orderID,
-	); err != nil {
-		return nil, fmt.Errorf("move order: %w", err)
 	}
 	return s.Get(ctx, userID, orderID)
 }
@@ -240,34 +241,27 @@ func scanOrderRow(row rowScanner) (*Order, error) {
 }
 
 func (s *Store) Get(ctx context.Context, userID, orderID int64) (*Order, error) {
-	return s.getByID(ctx, orderID, &userID, nil)
+	return s.read(ctx,
+		`SELECT `+orderColumns+` FROM orders WHERE id=$1 AND user_id=$2`,
+		orderID, userID)
 }
 
 func (s *Store) GetForRestaurant(ctx context.Context, restaurantID, orderID int64) (*Order, error) {
-	return s.getByID(ctx, orderID, nil, &restaurantID)
+	return s.read(ctx,
+		`SELECT `+orderColumns+` FROM orders WHERE id=$1 AND COALESCE(restaurant_id,0)=$2`,
+		orderID, restaurantID)
 }
 
-func (s *Store) getByID(ctx context.Context, orderID int64, userID, restaurantID *int64) (*Order, error) {
-	query := `SELECT ` + orderColumns + ` FROM orders WHERE id=$1`
-	args := []any{orderID}
-	if userID != nil {
-		query += ` AND user_id=$2`
-		args = append(args, *userID)
-	}
-	if restaurantID != nil {
-		query += ` AND COALESCE(restaurant_id,0)=$2`
-		args = append(args, *restaurantID)
-	}
-
+func (s *Store) read(ctx context.Context, query string, args ...any) (*Order, error) {
 	o, err := scanOrderRow(s.pool.QueryRow(ctx, query, args...))
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.itemsByOrders(ctx, []int64{orderID})
+	items, err := s.itemsByOrders(ctx, []int64{o.ID})
 	if err != nil {
 		return nil, err
 	}
-	o.Items = items[orderID]
+	o.Items = items[o.ID]
 	if o.Items == nil {
 		o.Items = []OrderItem{}
 	}

@@ -123,7 +123,7 @@ func (s *OrderService) Get(ctx context.Context, userID, orderID int64) (*order.O
 }
 
 func (s *OrderService) Cancel(ctx context.Context, userID, orderID int64) (*order.Order, error) {
-	return s.store.Transition(ctx, orderID, userID, order.OrderCancelled)
+	return s.store.Cancel(ctx, userID, orderID)
 }
 
 func (s *OrderService) RestaurantList(ctx context.Context, restaurantID int64, status string) ([]order.Order, error) {
