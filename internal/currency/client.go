@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	textcurrency "golang.org/x/text/currency"
@@ -18,13 +17,6 @@ import (
 const (
 	SourceFrankfurter = "frankfurter"
 	SourceERAPI       = "er-api"
-)
-
-type ProviderResult string
-
-const (
-	ProviderResultSuccess ProviderResult = "success"
-	ProviderResultError   ProviderResult = "error"
 )
 
 type Rate struct {
@@ -62,10 +54,6 @@ func New(base string, quotes []string, sources []Source, timeout time.Duration) 
 	return c
 }
 
-func KnownSource(name string) bool {
-	return name == SourceFrankfurter || name == SourceERAPI
-}
-
 func MinorUnitScale(code string) (int, error) {
 	unit, err := textcurrency.ParseISO(strings.ToUpper(strings.TrimSpace(code)))
 	if err != nil || unit == textcurrency.XXX {
@@ -77,11 +65,8 @@ func MinorUnitScale(code string) (int, error) {
 
 func (c *Client) Latest(ctx context.Context, quote string) (Rate, error) {
 	quote = strings.ToUpper(strings.TrimSpace(quote))
-	if quote == c.base {
-		return Rate{}, fmt.Errorf("the base currency needs no rate: %w", ErrUnavailable)
-	}
-	if !c.quotes[quote] {
-		return Rate{}, fmt.Errorf("unsupported quote %q: %w", quote, ErrUnavailable)
+	if quote == c.base || !c.quotes[quote] {
+		return Rate{}, ErrUnavailable
 	}
 	for _, s := range c.sources {
 		if r, err := c.fetchSource(ctx, s, quote); err == nil {
@@ -98,35 +83,15 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 	}
 	sort.Strings(quotes)
 
-	rates := make([]Rate, len(quotes))
-	broken := make([]string, 0)
-	var wg sync.WaitGroup
-	brokenFlags := make([]bool, len(quotes))
-	for i, q := range quotes {
-		wg.Add(1)
-		go func(i int, q string) {
-			defer wg.Done()
-			for _, s := range c.sources {
-				if r, err := c.fetchSource(ctx, s, q); err == nil {
-					rates[i] = r
-					return
-				}
-			}
-			brokenFlags[i] = true
-		}(i, q)
-	}
-	wg.Wait()
-
 	good := make([]Rate, 0, len(quotes))
-	for _, r := range rates {
-		if r.Value != "" {
-			good = append(good, r)
+	broken := make([]string, 0, len(quotes))
+	for _, q := range quotes {
+		r, err := c.Latest(ctx, q)
+		if err != nil {
+			broken = append(broken, q)
+			continue
 		}
-	}
-	for i, failed := range brokenFlags {
-		if failed {
-			broken = append(broken, quotes[i])
-		}
+		good = append(good, r)
 	}
 	return good, broken
 }
@@ -139,29 +104,29 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 	case SourceERAPI:
 		u = fmt.Sprintf("%s/v6/latest/%s", s.URL, c.base)
 	default:
-		return Rate{}, fmt.Errorf("unknown rate source adapter %q: %w", s.Name, ErrUnavailable)
+		return Rate{}, ErrUnavailable
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return Rate{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return Rate{}, ErrUnavailable
 	}
 	req.Header.Set("Accept", "application/json")
 
 	res, err := c.http.Do(req)
 	if err != nil {
-		return Rate{}, fmt.Errorf("%w: rate source %s unreachable: %w", ErrUnavailable, s.Name, err)
+		return Rate{}, ErrUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return Rate{}, fmt.Errorf("%w: rate source %s responded %d", ErrUnavailable, s.Name, res.StatusCode)
+		return Rate{}, ErrUnavailable
 	}
 
 	var payload struct {
 		Date               string                 `json:"date"`
 		Base               string                 `json:"base"`
 		Quote              string                 `json:"quote"`
-		Result             ProviderResult         `json:"result"`
+		Result             string                 `json:"result"`
 		BaseCode           string                 `json:"base_code"`
 		TimeLastUpdateUnix int64                  `json:"time_last_update_unix"`
 		Rate               json.Number            `json:"rate"`
@@ -170,7 +135,7 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 	dec := json.NewDecoder(res.Body)
 	dec.UseNumber()
 	if err := dec.Decode(&payload); err != nil {
-		return Rate{}, fmt.Errorf("%w: source %s bad body: %w", ErrUnavailable, s.Name, err)
+		return Rate{}, ErrUnavailable
 	}
 
 	var num json.Number
@@ -178,34 +143,27 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 	switch s.Name {
 	case SourceFrankfurter:
 		if !strings.EqualFold(payload.Base, c.base) || !strings.EqualFold(payload.Quote, quote) {
-			return Rate{}, fmt.Errorf("%w: source %s returned the wrong currency pair", ErrUnavailable, s.Name)
+			return Rate{}, ErrUnavailable
 		}
 		num = payload.Rate
 		asOf, err = time.Parse("2006-01-02", payload.Date)
 		if err != nil {
-			return Rate{}, fmt.Errorf("%w: source %s returned an invalid date", ErrUnavailable, s.Name)
+			return Rate{}, ErrUnavailable
 		}
 	case SourceERAPI:
-		if payload.Result == ProviderResultError {
-			return Rate{}, fmt.Errorf("%w: source %s reported failure", ErrUnavailable, s.Name)
+		if payload.Result == "error" || payload.Result != "success" ||
+			!strings.EqualFold(payload.BaseCode, c.base) || payload.TimeLastUpdateUnix <= 0 {
+			return Rate{}, ErrUnavailable
 		}
-		if payload.Result != ProviderResultSuccess || !strings.EqualFold(payload.BaseCode, c.base) || payload.TimeLastUpdateUnix <= 0 {
-			return Rate{}, fmt.Errorf("%w: source %s returned invalid rate metadata", ErrUnavailable, s.Name)
-		}
-		n, ok := payload.Rates[quote]
-		if !ok {
-			num = json.Number("")
-		} else {
-			num = n
-		}
+		num = payload.Rates[quote]
 		asOf = time.Unix(payload.TimeLastUpdateUnix, 0).UTC()
 	}
 	if num.String() == "" {
-		return Rate{}, fmt.Errorf("%w: no rate for %q from source %s", ErrUnavailable, quote, s.Name)
+		return Rate{}, ErrUnavailable
 	}
 	rat, ok := new(big.Rat).SetString(num.String())
 	if !ok || rat.Sign() <= 0 {
-		return Rate{}, fmt.Errorf("%w: rate %q from %s not a positive decimal", ErrUnavailable, num.String(), s.Name)
+		return Rate{}, ErrUnavailable
 	}
 	return Rate{
 		Pair:      c.base + "/" + quote,
@@ -218,13 +176,12 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 
 func Convert(totalMinor int64, baseCode, quoteCode string, r Rate) (int64, error) {
 	if totalMinor <= 0 {
-		return 0, fmt.Errorf("non-positive total for conversion: %w", ErrUnavailable)
+		return 0, ErrUnavailable
 	}
 	rat, ok := new(big.Rat).SetString(r.Value)
 	if !ok || rat.Sign() <= 0 {
-		return 0, fmt.Errorf("bad rate %q: %w", r.Value, ErrUnavailable)
+		return 0, ErrUnavailable
 	}
-
 	baseScale, err := MinorUnitScale(baseCode)
 	if err != nil {
 		return 0, err
@@ -245,7 +202,7 @@ func Convert(totalMinor int64, baseCode, quoteCode string, r Rate) (int64, error
 	}
 	minor, ok := new(big.Int).SetString(exact.FloatString(0), 10)
 	if !ok || !minor.IsInt64() {
-		return 0, fmt.Errorf("converted amount overflows int64: %w", ErrUnavailable)
+		return 0, ErrUnavailable
 	}
 	return minor.Int64(), nil
 }
