@@ -188,20 +188,6 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 	return s.GetForRestaurant(ctx, restaurantID, orderID)
 }
 
-func scanSnapshot(o *Order, chargeCurrency sql.NullString, amountMinor sql.NullInt64,
-	rate sql.NullString, source sql.NullString, fetched, asOf sql.NullTime) {
-	if chargeCurrency.Valid {
-		o.ChargeCurrency = &chargeCurrency.String
-		o.ChargeAmountMinor = &amountMinor.Int64
-		o.ExchangeRateUsed = &rate.String
-		o.ExchangeRateSource = &source.String
-		o.ExchangeRateFetchedAt = &fetched.Time
-		if asOf.Valid {
-			o.ExchangeRateAsOf = &asOf.Time
-		}
-	}
-}
-
 const orderColumns = `id, user_id, branch_id, COALESCE(restaurant_id,0), status, total_cents, currency,
 	charge_currency, charge_amount_minor, exchange_rate_used, exchange_rate_source,
 	exchange_rate_fetched_at, exchange_rate_as_of,
@@ -229,7 +215,16 @@ func scanOrderRow(row rowScanner) (*Order, error) {
 		}
 		return nil, fmt.Errorf("scan order: %w", err)
 	}
-	scanSnapshot(&o, chargeCurrency, amountMinor, rate, source, fetched, asOf)
+	if chargeCurrency.Valid {
+		o.ChargeCurrency = &chargeCurrency.String
+		o.ChargeAmountMinor = &amountMinor.Int64
+		o.ExchangeRateUsed = &rate.String
+		o.ExchangeRateSource = &source.String
+		o.ExchangeRateFetchedAt = &fetched.Time
+		if asOf.Valid {
+			o.ExchangeRateAsOf = &asOf.Time
+		}
+	}
 	if paidAt.Valid {
 		o.PaidAt = &paidAt.Time
 	}
