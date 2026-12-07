@@ -3,7 +3,6 @@ package events
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"time"
 
@@ -24,17 +23,6 @@ type outboxRow struct {
 	CorrelationID string
 	Producer      string
 	OccurredAt    time.Time
-	Attempts      int
-}
-
-type outboxEnvelope struct {
-	EventID       string          `json:"event_id"`
-	EventType     string          `json:"event_type"`
-	Version       string          `json:"version"`
-	OccurredAt    string          `json:"occurred_at"`
-	CorrelationID string          `json:"correlation_id"`
-	Producer      string          `json:"producer"`
-	Payload       json.RawMessage `json:"payload"`
 }
 
 func RunPublisher(ctx context.Context, url string, pool *pgxpool.Pool) {
@@ -55,38 +43,43 @@ func RunPublisher(ctx context.Context, url string, pool *pgxpool.Pool) {
 
 func publishPending(ctx context.Context, url string, pool *pgxpool.Pool) error {
 	rows, err := claimOutbox(ctx, pool, 20)
-	if err != nil {
+	if err != nil || len(rows) == 0 {
 		return err
-	}
-	if len(rows) == 0 {
-		return nil
 	}
 
 	conn, err := amqp.Dial(url)
 	if err != nil {
 		releaseClaims(ctx, pool, rows)
-		return fmt.Errorf("dial broker: %w", err)
+		return err
 	}
 	defer conn.Close()
 
 	ch, err := conn.Channel()
 	if err != nil {
 		releaseClaims(ctx, pool, rows)
-		return fmt.Errorf("open channel: %w", err)
+		return err
 	}
 	defer ch.Close()
 
 	if err := ch.ExchangeDeclare(ExchangeName, "topic", true, false, false, false, nil); err != nil {
 		releaseClaims(ctx, pool, rows)
-		return fmt.Errorf("declare exchange: %w", err)
+		return err
 	}
 	if err := ch.Confirm(false); err != nil {
 		releaseClaims(ctx, pool, rows)
-		return fmt.Errorf("enable confirms: %w", err)
+		return err
 	}
 
 	for _, row := range rows {
-		body, err := envelopeBody(row)
+		body, err := json.Marshal(map[string]any{
+			"event_id":       row.EventID,
+			"event_type":     row.EventType,
+			"version":        EventVersion1,
+			"occurred_at":    row.OccurredAt.UTC().Format(time.RFC3339),
+			"correlation_id": row.CorrelationID,
+			"producer":       row.Producer,
+			"payload":        json.RawMessage(row.Payload),
+		})
 		if err != nil {
 			markOutboxFailed(ctx, pool, row.ID, err.Error())
 			continue
@@ -111,7 +104,10 @@ func publishPending(ctx context.Context, url string, pool *pgxpool.Pool) error {
 			markOutboxFailed(ctx, pool, row.ID, "broker nacked the event")
 			continue
 		}
-		if err := markPublished(ctx, pool, row.ID); err != nil {
+		if _, err := pool.Exec(ctx,
+			`UPDATE order_outbox SET published_at=NOW(), claimed_at=NULL,
+			        attempts=attempts+1, last_error=NULL
+			 WHERE id=$1`, row.ID); err != nil {
 			log.Printf("outbox: mark published id=%d: %v", row.ID, err)
 		}
 	}
@@ -130,11 +126,11 @@ func claimOutbox(ctx context.Context, pool *pgxpool.Pool, limit int) ([]outboxRo
 		     FOR UPDATE SKIP LOCKED
 		 )
 		 RETURNING id, event_id::text, event_type, payload, correlation_id,
-		           producer, occurred_at, attempts`,
+		           producer, occurred_at`,
 		limit, outboxClaimTTL,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("claim outbox: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -142,8 +138,8 @@ func claimOutbox(ctx context.Context, pool *pgxpool.Pool, limit int) ([]outboxRo
 	for rows.Next() {
 		var row outboxRow
 		if err := rows.Scan(&row.ID, &row.EventID, &row.EventType, &row.Payload,
-			&row.CorrelationID, &row.Producer, &row.OccurredAt, &row.Attempts); err != nil {
-			return nil, fmt.Errorf("scan outbox: %w", err)
+			&row.CorrelationID, &row.Producer, &row.OccurredAt); err != nil {
+			return nil, err
 		}
 		out = append(out, row)
 	}
@@ -151,41 +147,15 @@ func claimOutbox(ctx context.Context, pool *pgxpool.Pool, limit int) ([]outboxRo
 }
 
 func releaseClaims(ctx context.Context, pool *pgxpool.Pool, rows []outboxRow) {
-	for _, row := range rows {
-		if _, err := pool.Exec(ctx,
-			`UPDATE order_outbox SET claimed_at=NULL WHERE id=$1`, row.ID); err != nil {
-			log.Printf("outbox: release claim id=%d: %v", row.ID, err)
-		}
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
 	}
-}
-
-func markPublished(ctx context.Context, pool *pgxpool.Pool, id int64) error {
-	_, err := pool.Exec(ctx,
-		`UPDATE order_outbox SET published_at=NOW(), claimed_at=NULL,
-		        attempts=attempts+1, last_error=NULL
-		 WHERE id=$1`, id)
-	return err
+	_, _ = pool.Exec(ctx, `UPDATE order_outbox SET claimed_at=NULL WHERE id = ANY($1)`, ids)
 }
 
 func markOutboxFailed(ctx context.Context, pool *pgxpool.Pool, id int64, message string) {
-	if len(message) > 500 {
-		message = message[:500]
-	}
-	if _, err := pool.Exec(ctx,
+	_, _ = pool.Exec(ctx,
 		`UPDATE order_outbox SET claimed_at=NULL, attempts=attempts+1, last_error=$2
-		 WHERE id=$1`, id, message); err != nil {
-		log.Printf("outbox: mark failed id=%d: %v", id, err)
-	}
-}
-
-func envelopeBody(row outboxRow) ([]byte, error) {
-	return json.Marshal(outboxEnvelope{
-		EventID:       row.EventID,
-		EventType:     row.EventType,
-		Version:       EventVersion1,
-		OccurredAt:    row.OccurredAt.UTC().Format(time.RFC3339),
-		CorrelationID: row.CorrelationID,
-		Producer:      row.Producer,
-		Payload:       json.RawMessage(row.Payload),
-	})
+		 WHERE id=$1`, id, message)
 }
