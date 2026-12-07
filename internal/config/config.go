@@ -12,16 +12,10 @@ import (
 	"github.com/ahmed-wassim/wassimo-order/internal/currency"
 )
 
-const (
-	EnvironmentVariable    = "ENV"
-	EnvironmentDevelopment = "dev"
-	EnvironmentProduction  = "prod"
-	fallbackDisabled       = "off"
-)
+const fallbackDisabled = "off"
 
 type Config struct {
 	Port        string
-	Env         string
 	DatabaseURL string
 	CartURL     string
 	CatalogURL  string
@@ -43,18 +37,12 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	env := os.Getenv(EnvironmentVariable)
-	if env != EnvironmentProduction {
+	if os.Getenv("ENV") != "prod" {
 		_ = godotenv.Load()
-		env = os.Getenv(EnvironmentVariable)
-	}
-	if env == "" {
-		env = EnvironmentDevelopment
 	}
 
 	cfg := Config{
-		Port:        os.Getenv("PORT"),
-		Env:         env,
+		Port:        getEnv("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		CartURL:     os.Getenv("CART_SERVICE_URL"),
 		CatalogURL:  os.Getenv("CATALOG_SERVICE_URL"),
