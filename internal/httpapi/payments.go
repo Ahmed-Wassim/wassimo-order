@@ -1,57 +1,56 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"log"
-	"net/http"
+
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/ahmed-wassim/wassimo-order/internal/app"
 	"github.com/ahmed-wassim/wassimo-order/internal/order"
 	"github.com/ahmed-wassim/wassimo-order/internal/payment"
 )
 
-func (a *API) orderPaymentID(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	owner, orderID, ok := orderIDs(w, r)
+func (a *API) orderPaymentID(c fiber.Ctx) (int64, string, bool) {
+	orderID, ok := parseOrderID(c)
 	if !ok {
 		return 0, "", false
 	}
-	o, err := a.orders.Get(r.Context(), owner, orderID)
+	o, err := a.orders.Get(c.Context(), userID(c), orderID)
 	if err != nil {
-		failPayment(w, err)
+		_ = failPayment(c, err)
 		return 0, "", false
 	}
 	if o.PaymentID == nil || *o.PaymentID == "" {
-		respond(w, 404, map[string]string{"error": "payment not found"})
+		_ = c.Status(404).JSON(fiber.Map{"error": "payment not found"})
 		return 0, "", false
 	}
 	return orderID, *o.PaymentID, true
 }
 
-func failPayment(w http.ResponseWriter, err error) {
+func failPayment(c fiber.Ctx, err error) error {
 	var se *payment.StatusError
 	switch {
 	case errors.Is(err, order.ErrNoOrder):
-		respond(w, 404, map[string]string{"error": "order not found"})
+		return c.Status(404).JSON(fiber.Map{"error": "order not found"})
 	case errors.Is(err, order.ErrStoreDown), errors.Is(err, payment.ErrUnavailable):
-		respond(w, 503, map[string]string{"error": "dependency unavailable"})
+		return c.Status(503).JSON(fiber.Map{"error": "dependency unavailable"})
 	case errors.Is(err, order.ErrPaymentAttemptConflict):
-		respond(w, 409, map[string]string{"error": "payment attempt request conflict"})
+		return c.Status(409).JSON(fiber.Map{"error": "payment attempt request conflict"})
 	case errors.Is(err, order.ErrBadMove):
-		respond(w, 409, map[string]string{"error": "order cannot be paid"})
+		return c.Status(409).JSON(fiber.Map{"error": "order cannot be paid"})
 	case errors.As(err, &se):
 		if se.Status == 401 || se.Status == 403 {
 			log.Printf("payment: upstream auth %d", se.Status)
-			respond(w, 503, map[string]string{"error": "dependency unavailable"})
-			return
+			return c.Status(503).JSON(fiber.Map{"error": "dependency unavailable"})
 		}
 		msg := se.Code
 		if msg == "" {
 			msg = "payment request failed"
 		}
-		respond(w, se.Status, map[string]string{"error": msg})
+		return c.Status(se.Status).JSON(fiber.Map{"error": msg})
 	default:
-		respond(w, 500, map[string]string{"error": "internal"})
+		return c.Status(500).JSON(fiber.Map{"error": "internal"})
 	}
 }
 
@@ -62,17 +61,12 @@ func payableAmountCurrency(o *order.Order) (int64, string) {
 	return o.Total, o.Currency
 }
 
-func (a *API) paymentOptions(w http.ResponseWriter, r *http.Request) {
-	if _, err := ownerID(r); err != nil {
-		respond(w, 401, map[string]string{"error": "unauthenticated"})
-		return
-	}
-	opts, err := a.payments.Options(r.Context(), r.URL.Query().Get("currency"))
+func (a *API) paymentOptions(c fiber.Ctx) error {
+	opts, err := a.payments.Options(c.Context(), c.Query("currency"))
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
-	respond(w, 200, opts)
+	return c.Status(200).JSON(opts)
 }
 
 type payRequest struct {
@@ -81,50 +75,44 @@ type payRequest struct {
 	CustomerDetails   *payment.CustomerDetails `json:"customer_details"`
 }
 
-func (a *API) payOrder(w http.ResponseWriter, r *http.Request) {
-	owner, orderID, ok := orderIDs(w, r)
+func (a *API) payOrder(c fiber.Ctx) error {
+	orderID, ok := parseOrderID(c)
 	if !ok {
-		return
+		return nil
 	}
 
 	var in payRequest
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ProviderAccountID == "" || in.Method == "" {
-		respond(w, 400, map[string]string{"error": "provider_account_id and method required"})
-		return
+	if err := c.Bind().JSON(&in); err != nil || in.ProviderAccountID == "" || in.Method == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "provider_account_id and method required"})
 	}
 	if in.CustomerDetails == nil || in.CustomerDetails.Name == "" || in.CustomerDetails.Email == "" {
-		respond(w, 400, map[string]string{"error": "customer_details.name and customer_details.email required"})
-		return
+		return c.Status(400).JSON(fiber.Map{"error": "customer_details.name and customer_details.email required"})
 	}
 
-	o, err := a.orders.Get(r.Context(), owner, orderID)
+	owner := userID(c)
+	o, err := a.orders.Get(c.Context(), owner, orderID)
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
 	if o.Status != order.OrderPending {
 		if o.PaymentID == nil || *o.PaymentID == "" {
-			respond(w, 409, map[string]string{"error": "order cannot be paid"})
-			return
+			return c.Status(409).JSON(fiber.Map{"error": "order cannot be paid"})
 		}
-		pay, err := a.payments.GetPayment(r.Context(), *o.PaymentID)
+		pay, err := a.payments.GetPayment(c.Context(), *o.PaymentID)
 		if err != nil {
-			failPayment(w, err)
-			return
+			return failPayment(c, err)
 		}
-		respond(w, 200, map[string]any{
+		return c.Status(200).JSON(fiber.Map{
 			"order_id": orderID, "payment_id": *o.PaymentID,
 			"redirect_url": nil, "payment_status": pay.Status,
 		})
-		return
 	}
 
 	amount, currency := payableAmountCurrency(o)
 	if amount <= 0 {
-		respond(w, 422, map[string]string{"error": "order amount must be positive"})
-		return
+		return c.Status(422).JSON(fiber.Map{"error": "order amount must be positive"})
 	}
-	result, err := a.flow.Pay(r.Context(), owner, orderID, payment.CreatePaymentRequest{
+	result, err := a.flow.Pay(c.Context(), owner, orderID, payment.CreatePaymentRequest{
 		AmountMinor:       amount,
 		Currency:          currency,
 		ProviderAccountID: in.ProviderAccountID,
@@ -132,87 +120,78 @@ func (a *API) payOrder(w http.ResponseWriter, r *http.Request) {
 		CustomerDetails:   *in.CustomerDetails,
 	})
 	if errors.Is(err, app.ErrChargeUncertain) {
-		respond(w, 502, map[string]any{"order_id": orderID, "payment_id": result.PaymentID, "error": "charge failed"})
-		return
+		return c.Status(502).JSON(fiber.Map{"order_id": orderID, "payment_id": result.PaymentID, "error": "charge failed"})
 	}
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
 	if result.Created {
-		respond(w, 201, map[string]any{
+		return c.Status(201).JSON(fiber.Map{
 			"order_id": orderID, "payment_id": result.PaymentID,
 			"redirect_url": result.RedirectURL,
 		})
-		return
 	}
-	respond(w, 200, map[string]any{
+	return c.Status(200).JSON(fiber.Map{
 		"order_id": orderID, "payment_id": result.PaymentID,
 		"redirect_url": result.RedirectURL, "payment_status": result.Status,
 	})
 }
 
-func (a *API) paymentStatus(w http.ResponseWriter, r *http.Request) {
-	orderID, id, ok := a.orderPaymentID(w, r)
+func (a *API) paymentStatus(c fiber.Ctx) error {
+	orderID, id, ok := a.orderPaymentID(c)
 	if !ok {
-		return
+		return nil
 	}
-	pay, err := a.payments.GetPayment(r.Context(), id)
+	pay, err := a.payments.GetPayment(c.Context(), id)
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
-	respond(w, 200, map[string]any{"order_id": orderID, "payment": pay})
+	return c.Status(200).JSON(fiber.Map{"order_id": orderID, "payment": pay})
 }
 
-func (a *API) resolvePayment(w http.ResponseWriter, r *http.Request) {
-	orderID, id, ok := a.orderPaymentID(w, r)
+func (a *API) resolvePayment(c fiber.Ctx) error {
+	orderID, id, ok := a.orderPaymentID(c)
 	if !ok {
-		return
+		return nil
 	}
-	pay, err := a.payments.Resolve(r.Context(), id)
+	pay, err := a.payments.Resolve(c.Context(), id)
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
-	respond(w, 200, map[string]any{"order_id": orderID, "payment": pay})
+	return c.Status(200).JSON(fiber.Map{"order_id": orderID, "payment": pay})
 }
 
-func (a *API) refundPayment(w http.ResponseWriter, r *http.Request) {
+func (a *API) refundPayment(c fiber.Ctx) error {
 	var in struct {
 		AmountMinor int64  `json:"amount_minor"`
 		Reason      string `json:"reason"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.AmountMinor <= 0 {
-		respond(w, 400, map[string]string{"error": "amount_minor required"})
-		return
+	if err := c.Bind().JSON(&in); err != nil || in.AmountMinor <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "amount_minor required"})
 	}
-	orderID, id, ok := a.orderPaymentID(w, r)
+	orderID, id, ok := a.orderPaymentID(c)
 	if !ok {
-		return
+		return nil
 	}
-	refund, err := a.payments.RequestRefund(r.Context(), id, in.AmountMinor, in.Reason)
+	refund, err := a.payments.RequestRefund(c.Context(), id, in.AmountMinor, in.Reason)
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
-	respond(w, 201, map[string]any{"order_id": orderID, "refund": refund})
+	return c.Status(201).JSON(fiber.Map{"order_id": orderID, "refund": refund})
 }
 
-func (a *API) resolveRefund(w http.ResponseWriter, r *http.Request) {
-	refundID := r.PathValue("rid")
+func (a *API) resolveRefund(c fiber.Ctx) error {
+	refundID := c.Params("rid")
 	if refundID == "" {
-		respond(w, 400, map[string]string{"error": "invalid refund id"})
-		return
+		return c.Status(400).JSON(fiber.Map{"error": "invalid refund id"})
 	}
-	orderID, id, ok := a.orderPaymentID(w, r)
+	orderID, id, ok := a.orderPaymentID(c)
 	if !ok {
-		return
+		return nil
 	}
-	refund, err := a.payments.ResolveRefund(r.Context(), id, refundID)
+	refund, err := a.payments.ResolveRefund(c.Context(), id, refundID)
 	if err != nil {
-		failPayment(w, err)
-		return
+		return failPayment(c, err)
 	}
-	respond(w, 200, map[string]any{"order_id": orderID, "refund": refund})
+	return c.Status(200).JSON(fiber.Map{"order_id": orderID, "refund": refund})
 }

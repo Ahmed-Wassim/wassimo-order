@@ -1,98 +1,88 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
-	"net/http"
+
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/ahmed-wassim/wassimo-order/internal/order"
 )
 
-func failOrder(w http.ResponseWriter, err error) {
+func failOrder(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, order.ErrEmptyCart), errors.Is(err, order.ErrPriceMoved),
 		errors.Is(err, order.ErrDeadItem), errors.Is(err, order.ErrBranchChanged):
-		respond(w, 422, map[string]string{"error": err.Error()})
+		return c.Status(422).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, order.ErrBadCurrency):
-		respond(w, 422, map[string]string{"error": "unsupported currency"})
+		return c.Status(422).JSON(fiber.Map{"error": "unsupported currency"})
 	case errors.Is(err, order.ErrBadAddress):
-		respond(w, 422, map[string]string{"error": "invalid delivery_address"})
+		return c.Status(422).JSON(fiber.Map{"error": "invalid delivery_address"})
 	case errors.Is(err, order.ErrRateUnavailable):
-		respond(w, 503, map[string]string{"error": "rate unavailable"})
+		return c.Status(503).JSON(fiber.Map{"error": "rate unavailable"})
 	case errors.Is(err, order.ErrNoOrder):
-		respond(w, 404, map[string]string{"error": "order not found"})
+		return c.Status(404).JSON(fiber.Map{"error": "order not found"})
 	case errors.Is(err, order.ErrBadMove):
-		respond(w, 422, map[string]string{"error": "illegal transition"})
+		return c.Status(422).JSON(fiber.Map{"error": "illegal transition"})
 	case errors.Is(err, order.ErrKeyConflict):
-		respond(w, 409, map[string]string{"error": "idempotency conflict"})
+		return c.Status(409).JSON(fiber.Map{"error": "idempotency conflict"})
 	case errors.Is(err, order.ErrStoreDown):
-		respond(w, 503, map[string]string{"error": "dependency unavailable"})
+		return c.Status(503).JSON(fiber.Map{"error": "dependency unavailable"})
 	default:
-		respond(w, 500, map[string]string{"error": "internal"})
+		return c.Status(500).JSON(fiber.Map{"error": "internal"})
 	}
 }
 
-func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
-	owner, err := ownerID(r)
-	if err != nil {
-		respond(w, 401, map[string]string{"error": "unauthenticated"})
-		return
-	}
+func (a *API) createOrder(c fiber.Ctx) error {
 	var in struct {
 		Key      string                 `json:"idempotency_key"`
 		Currency string                 `json:"currency"`
 		Address  *order.DeliveryAddress `json:"delivery_address"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Key == "" {
-		respond(w, 400, map[string]string{"error": "idempotency_key required"})
-		return
+	if err := c.Bind().JSON(&in); err != nil || in.Key == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "idempotency_key required"})
 	}
-	created, err := a.orders.Create(r.Context(), owner, in.Key, in.Currency, in.Address)
+	created, err := a.orders.Create(c.Context(), userID(c), in.Key, in.Currency, in.Address)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 201, map[string]any{"order": created})
+	return c.Status(201).JSON(fiber.Map{"order": created})
 }
 
-func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
-	owner, id, ok := orderIDs(w, r)
+func (a *API) getOrder(c fiber.Ctx) error {
+	id, ok := parseOrderID(c)
 	if !ok {
-		return
+		return nil
 	}
-	found, err := a.orders.Get(r.Context(), owner, id)
+	found, err := a.orders.Get(c.Context(), userID(c), id)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 200, map[string]any{"order": found})
+	return c.Status(200).JSON(fiber.Map{"order": found})
 }
 
-func (a *API) cancelOrder(w http.ResponseWriter, r *http.Request) {
-	owner, id, ok := orderIDs(w, r)
+func (a *API) cancelOrder(c fiber.Ctx) error {
+	id, ok := parseOrderID(c)
 	if !ok {
-		return
+		return nil
 	}
-	cancelled, err := a.orders.Cancel(r.Context(), owner, id)
+	cancelled, err := a.orders.Cancel(c.Context(), userID(c), id)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 200, map[string]any{"order": cancelled})
+	return c.Status(200).JSON(fiber.Map{"order": cancelled})
 }
 
-func (a *API) rates(w http.ResponseWriter, r *http.Request) {
-	rates, broken := a.orders.Rates(r.Context())
+func (a *API) rates(c fiber.Ctx) error {
+	rates, broken := a.orders.Rates(c.Context())
 	if len(rates) == 0 {
-		respond(w, 503, map[string]any{"error": "rate unavailable"})
-		return
+		return c.Status(503).JSON(fiber.Map{"error": "rate unavailable"})
 	}
-	payload := map[string]any{
+	payload := fiber.Map{
 		"base":  a.orders.BaseCurrency(),
 		"rates": rates,
 	}
 	if len(broken) > 0 {
 		payload["broken"] = broken
 	}
-	respond(w, 200, payload)
+	return c.Status(200).JSON(payload)
 }

@@ -1,50 +1,37 @@
 package httpapi
 
 import (
-	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/ahmed-wassim/wassimo-order/internal/order"
 )
 
-func hasPermission(r *http.Request, want string) bool {
-	for _, p := range strings.Split(r.Header.Get("X-User-Permissions"), ",") {
-		if strings.TrimSpace(p) == want {
-			return true
+func (a *API) requireRestaurant(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Get("X-Restaurant-Id"), 10, 64)
+	if err != nil || id <= 0 {
+		return c.Status(403).JSON(fiber.Map{"error": "restaurant scope required"})
+	}
+	c.SetLocal(localRestaurantID, id)
+	return c.Next()
+}
+
+func restaurantID(c fiber.Ctx) int64 {
+	id, _ := c.Locals(localRestaurantID).(int64)
+	return id
+}
+
+func requirePermission(want string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		for _, p := range strings.Split(c.Get("X-User-Permissions"), ",") {
+			if strings.TrimSpace(p) == want {
+				return c.Next()
+			}
 		}
+		return c.Status(403).JSON(fiber.Map{"error": "forbidden"})
 	}
-	return false
-}
-
-func restaurantScope(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	if _, err := ownerID(r); err != nil {
-		respond(w, 401, map[string]string{"error": "unauthenticated"})
-		return 0, false
-	}
-	id, err := strconv.ParseInt(r.Header.Get("X-Restaurant-Id"), 10, 64)
-	if err != nil || id <= 0 {
-		respond(w, 403, map[string]string{"error": "restaurant scope required"})
-		return 0, false
-	}
-	return id, true
-}
-
-func requireRestaurantOrder(w http.ResponseWriter, r *http.Request, permission string) (int64, int64, bool) {
-	if !hasPermission(r, permission) {
-		respond(w, 403, map[string]string{"error": "forbidden"})
-		return 0, 0, false
-	}
-	restaurantID, ok := restaurantScope(w, r)
-	if !ok {
-		return 0, 0, false
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		respond(w, 400, map[string]string{"error": "invalid order id"})
-		return 0, 0, false
-	}
-	return restaurantID, id, true
 }
 
 func validStatus(raw string) bool {
@@ -57,66 +44,54 @@ func validStatus(raw string) bool {
 	}
 }
 
-func (a *API) restaurantList(w http.ResponseWriter, r *http.Request) {
-	if !hasPermission(r, "orders.read_all") {
-		respond(w, 403, map[string]string{"error": "forbidden"})
-		return
-	}
-	restaurantID, ok := restaurantScope(w, r)
-	if !ok {
-		return
-	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
+func (a *API) restaurantList(c fiber.Ctx) error {
+	status := strings.TrimSpace(c.Query("status"))
 	if status != "" && !validStatus(status) {
-		respond(w, 400, map[string]string{"error": "invalid status"})
-		return
+		return c.Status(400).JSON(fiber.Map{"error": "invalid status"})
 	}
-	orders, err := a.orders.RestaurantList(r.Context(), restaurantID, status)
+	orders, err := a.orders.RestaurantList(c.Context(), restaurantID(c), status)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 200, map[string]any{"orders": orders})
+	return c.Status(200).JSON(fiber.Map{"orders": orders})
 }
 
-func (a *API) restaurantGet(w http.ResponseWriter, r *http.Request) {
-	restaurantID, id, ok := requireRestaurantOrder(w, r, "orders.read_all")
+func (a *API) restaurantGet(c fiber.Ctx) error {
+	id, ok := parseOrderID(c)
 	if !ok {
-		return
+		return nil
 	}
-	found, err := a.orders.RestaurantGet(r.Context(), restaurantID, id)
+	found, err := a.orders.RestaurantGet(c.Context(), restaurantID(c), id)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 200, map[string]any{"order": found})
+	return c.Status(200).JSON(fiber.Map{"order": found})
 }
 
-func (a *API) acceptOrder(w http.ResponseWriter, r *http.Request) {
-	a.restaurantTransition(w, r, "orders.accept", order.OrderAccepted)
+func (a *API) acceptOrder(c fiber.Ctx) error {
+	return a.restaurantTransition(c, order.OrderAccepted)
 }
 
-func (a *API) rejectOrder(w http.ResponseWriter, r *http.Request) {
-	a.restaurantTransition(w, r, "orders.reject", order.OrderRejected)
+func (a *API) rejectOrder(c fiber.Ctx) error {
+	return a.restaurantTransition(c, order.OrderRejected)
 }
 
-func (a *API) preparingOrder(w http.ResponseWriter, r *http.Request) {
-	a.restaurantTransition(w, r, "orders.prepare", order.OrderPreparing)
+func (a *API) preparingOrder(c fiber.Ctx) error {
+	return a.restaurantTransition(c, order.OrderPreparing)
 }
 
-func (a *API) readyOrder(w http.ResponseWriter, r *http.Request) {
-	a.restaurantTransition(w, r, "orders.ready", order.OrderReady)
+func (a *API) readyOrder(c fiber.Ctx) error {
+	return a.restaurantTransition(c, order.OrderReady)
 }
 
-func (a *API) restaurantTransition(w http.ResponseWriter, r *http.Request, permission string, next order.OrderStatus) {
-	restaurantID, id, ok := requireRestaurantOrder(w, r, permission)
+func (a *API) restaurantTransition(c fiber.Ctx, next order.OrderStatus) error {
+	id, ok := parseOrderID(c)
 	if !ok {
-		return
+		return nil
 	}
-	moved, err := a.orders.RestaurantTransition(r.Context(), restaurantID, id, next)
+	moved, err := a.orders.RestaurantTransition(c.Context(), restaurantID(c), id, next)
 	if err != nil {
-		failOrder(w, err)
-		return
+		return failOrder(c, err)
 	}
-	respond(w, 200, map[string]any{"order": moved})
+	return c.Status(200).JSON(fiber.Map{"order": moved})
 }

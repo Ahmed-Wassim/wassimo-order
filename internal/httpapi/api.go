@@ -1,15 +1,21 @@
 package httpapi
 
 import (
-	"encoding/json"
-	"errors"
-	"net/http"
 	"strconv"
+	"time"
 
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
+	recoverer "github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ahmed-wassim/wassimo-order/internal/app"
 	"github.com/ahmed-wassim/wassimo-order/internal/payment"
+)
+
+const (
+	localUserID       = "user_id"
+	localRestaurantID = "restaurant_id"
 )
 
 type API struct {
@@ -23,62 +29,65 @@ func New(orders *app.OrderService, payments *payment.Client, flow *app.PaymentSe
 	return &API{orders: orders, payments: payments, flow: flow, pool: pool}
 }
 
-func (a *API) Routes() *http.ServeMux {
-	r := http.NewServeMux()
-	r.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, 200, map[string]string{"status": "ok"})
+func (a *API) App() *fiber.App {
+	app := fiber.New(fiber.Config{
+		ReadTimeout: 5 * time.Second,
+		IdleTimeout: 60 * time.Second,
 	})
-	r.HandleFunc("/ready", func(w http.ResponseWriter, req *http.Request) {
-		if err := a.pool.Ping(req.Context()); err != nil {
-			respond(w, 503, map[string]string{"status": "unavailable"})
-			return
+	app.Use(recoverer.New(), logger.New())
+
+	app.Get("/health", func(c fiber.Ctx) error {
+		return c.Status(200).JSON(fiber.Map{"status": "ok"})
+	})
+	app.Get("/ready", func(c fiber.Ctx) error {
+		if err := a.pool.Ping(c.Context()); err != nil {
+			return c.Status(503).JSON(fiber.Map{"status": "unavailable"})
 		}
-		respond(w, 200, map[string]string{"status": "ok"})
+		return c.Status(200).JSON(fiber.Map{"status": "ok"})
 	})
-	r.HandleFunc("/rates", a.rates)
-	r.HandleFunc("POST /orders", a.createOrder)
-	r.HandleFunc("GET /orders/{id}", a.getOrder)
-	r.HandleFunc("POST /orders/{id}/cancel", a.cancelOrder)
-	r.HandleFunc("GET /pay-options", a.paymentOptions)
-	r.HandleFunc("POST /orders/{id}/pay", a.payOrder)
-	r.HandleFunc("GET /orders/{id}/payment", a.paymentStatus)
-	r.HandleFunc("POST /orders/{id}/payment/resolve", a.resolvePayment)
-	r.HandleFunc("POST /orders/{id}/refunds", a.refundPayment)
-	r.HandleFunc("POST /orders/{id}/refunds/{rid}/resolve", a.resolveRefund)
+	app.Get("/rates", a.rates)
+	app.Get("/pay-options", a.requireUser, a.paymentOptions)
 
-	r.HandleFunc("GET /restaurant/orders", a.restaurantList)
-	r.HandleFunc("GET /restaurant/orders/{id}", a.restaurantGet)
-	r.HandleFunc("POST /restaurant/orders/{id}/accept", a.acceptOrder)
-	r.HandleFunc("POST /restaurant/orders/{id}/reject", a.rejectOrder)
-	r.HandleFunc("POST /restaurant/orders/{id}/preparing", a.preparingOrder)
-	r.HandleFunc("POST /restaurant/orders/{id}/ready", a.readyOrder)
-	return r
+	orders := app.Group("/orders", a.requireUser)
+	orders.Post("", a.createOrder)
+	orders.Get("/:id", a.getOrder)
+	orders.Post("/:id/cancel", a.cancelOrder)
+	orders.Post("/:id/pay", a.payOrder)
+	orders.Get("/:id/payment", a.paymentStatus)
+	orders.Post("/:id/payment/resolve", a.resolvePayment)
+	orders.Post("/:id/refunds", a.refundPayment)
+	orders.Post("/:id/refunds/:rid/resolve", a.resolveRefund)
+
+	restaurant := app.Group("/restaurant/orders", a.requireUser, a.requireRestaurant)
+	restaurant.Get("", requirePermission("orders.read_all"), a.restaurantList)
+	restaurant.Get("/:id", requirePermission("orders.read_all"), a.restaurantGet)
+	restaurant.Post("/:id/accept", requirePermission("orders.accept"), a.acceptOrder)
+	restaurant.Post("/:id/reject", requirePermission("orders.reject"), a.rejectOrder)
+	restaurant.Post("/:id/preparing", requirePermission("orders.prepare"), a.preparingOrder)
+	restaurant.Post("/:id/ready", requirePermission("orders.ready"), a.readyOrder)
+
+	return app
 }
 
-func ownerID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.Header.Get("X-User-Id"), 10, 64)
+func (a *API) requireUser(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Get("X-User-Id"), 10, 64)
 	if err != nil || id <= 0 {
-		return 0, errors.New("missing owner")
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
 	}
-	return id, nil
+	c.SetLocal(localUserID, id)
+	return c.Next()
 }
 
-func orderIDs(w http.ResponseWriter, r *http.Request) (int64, int64, bool) {
-	owner, err := ownerID(r)
-	if err != nil {
-		respond(w, 401, map[string]string{"error": "unauthenticated"})
-		return 0, 0, false
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+func userID(c fiber.Ctx) int64 {
+	id, _ := c.Locals(localUserID).(int64)
+	return id
+}
+
+func parseOrderID(c fiber.Ctx) (int64, bool) {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil || id <= 0 {
-		respond(w, 400, map[string]string{"error": "invalid order id"})
-		return 0, 0, false
+		_ = c.Status(400).JSON(fiber.Map{"error": "invalid order id"})
+		return 0, false
 	}
-	return owner, id, true
-}
-
-func respond(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	return id, true
 }
