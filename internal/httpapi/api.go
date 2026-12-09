@@ -13,17 +13,14 @@ import (
 )
 
 type API struct {
-	orders   *OrderHandlers
-	payments *PaymentHandlers
+	orders   *app.OrderService
+	payments *payment.Client
+	flow     *app.PaymentService
 	pool     *pgxpool.Pool
 }
 
-func New(orders *app.OrderService, client *payment.Client, flow *app.PaymentService, pool *pgxpool.Pool) *API {
-	return &API{
-		orders:   NewOrderHandlers(orders),
-		payments: NewPaymentHandlers(client, orders, flow),
-		pool:     pool,
-	}
+func New(orders *app.OrderService, payments *payment.Client, flow *app.PaymentService, pool *pgxpool.Pool) *API {
+	return &API{orders: orders, payments: payments, flow: flow, pool: pool}
 }
 
 func (a *API) Routes() *http.ServeMux {
@@ -38,23 +35,23 @@ func (a *API) Routes() *http.ServeMux {
 		}
 		respond(w, 200, map[string]string{"status": "ok"})
 	})
-	r.HandleFunc("/rates", a.orders.Rates)
-	r.HandleFunc("POST /orders", a.orders.Create)
-	r.HandleFunc("GET /orders/{id}", a.orders.Get)
-	r.HandleFunc("POST /orders/{id}/cancel", a.orders.Cancel)
-	r.HandleFunc("GET /pay-options", a.payments.Options)
-	r.HandleFunc("POST /orders/{id}/pay", a.payments.Pay)
-	r.HandleFunc("GET /orders/{id}/payment", a.payments.Status)
-	r.HandleFunc("POST /orders/{id}/payment/resolve", a.payments.Resolve)
-	r.HandleFunc("POST /orders/{id}/refunds", a.payments.Refund)
-	r.HandleFunc("POST /orders/{id}/refunds/{rid}/resolve", a.payments.ResolveRefund)
+	r.HandleFunc("/rates", a.rates)
+	r.HandleFunc("POST /orders", a.createOrder)
+	r.HandleFunc("GET /orders/{id}", a.getOrder)
+	r.HandleFunc("POST /orders/{id}/cancel", a.cancelOrder)
+	r.HandleFunc("GET /pay-options", a.paymentOptions)
+	r.HandleFunc("POST /orders/{id}/pay", a.payOrder)
+	r.HandleFunc("GET /orders/{id}/payment", a.paymentStatus)
+	r.HandleFunc("POST /orders/{id}/payment/resolve", a.resolvePayment)
+	r.HandleFunc("POST /orders/{id}/refunds", a.refundPayment)
+	r.HandleFunc("POST /orders/{id}/refunds/{rid}/resolve", a.resolveRefund)
 
-	r.HandleFunc("GET /restaurant/orders", a.orders.RestaurantList)
-	r.HandleFunc("GET /restaurant/orders/{id}", a.orders.RestaurantGet)
-	r.HandleFunc("POST /restaurant/orders/{id}/accept", a.orders.Accept)
-	r.HandleFunc("POST /restaurant/orders/{id}/reject", a.orders.Reject)
-	r.HandleFunc("POST /restaurant/orders/{id}/preparing", a.orders.Preparing)
-	r.HandleFunc("POST /restaurant/orders/{id}/ready", a.orders.Ready)
+	r.HandleFunc("GET /restaurant/orders", a.restaurantList)
+	r.HandleFunc("GET /restaurant/orders/{id}", a.restaurantGet)
+	r.HandleFunc("POST /restaurant/orders/{id}/accept", a.acceptOrder)
+	r.HandleFunc("POST /restaurant/orders/{id}/reject", a.rejectOrder)
+	r.HandleFunc("POST /restaurant/orders/{id}/preparing", a.preparingOrder)
+	r.HandleFunc("POST /restaurant/orders/{id}/ready", a.readyOrder)
 	return r
 }
 

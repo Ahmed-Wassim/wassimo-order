@@ -30,7 +30,11 @@ func restaurantScope(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
-func restaurantOrderIDs(w http.ResponseWriter, r *http.Request) (int64, int64, bool) {
+func requireRestaurantOrder(w http.ResponseWriter, r *http.Request, permission string) (int64, int64, bool) {
+	if !hasPermission(r, permission) {
+		respond(w, 403, map[string]string{"error": "forbidden"})
+		return 0, 0, false
+	}
 	restaurantID, ok := restaurantScope(w, r)
 	if !ok {
 		return 0, 0, false
@@ -53,7 +57,7 @@ func validStatus(raw string) bool {
 	}
 }
 
-func (h *OrderHandlers) RestaurantList(w http.ResponseWriter, r *http.Request) {
+func (a *API) restaurantList(w http.ResponseWriter, r *http.Request) {
 	if !hasPermission(r, "orders.read_all") {
 		respond(w, 403, map[string]string{"error": "forbidden"})
 		return
@@ -67,7 +71,7 @@ func (h *OrderHandlers) RestaurantList(w http.ResponseWriter, r *http.Request) {
 		respond(w, 400, map[string]string{"error": "invalid status"})
 		return
 	}
-	orders, err := h.orders.RestaurantList(r.Context(), restaurantID, status)
+	orders, err := a.orders.RestaurantList(r.Context(), restaurantID, status)
 	if err != nil {
 		failOrder(w, err)
 		return
@@ -75,16 +79,12 @@ func (h *OrderHandlers) RestaurantList(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"orders": orders})
 }
 
-func (h *OrderHandlers) RestaurantGet(w http.ResponseWriter, r *http.Request) {
-	if !hasPermission(r, "orders.read_all") {
-		respond(w, 403, map[string]string{"error": "forbidden"})
-		return
-	}
-	restaurantID, id, ok := restaurantOrderIDs(w, r)
+func (a *API) restaurantGet(w http.ResponseWriter, r *http.Request) {
+	restaurantID, id, ok := requireRestaurantOrder(w, r, "orders.read_all")
 	if !ok {
 		return
 	}
-	found, err := h.orders.RestaurantGet(r.Context(), restaurantID, id)
+	found, err := a.orders.RestaurantGet(r.Context(), restaurantID, id)
 	if err != nil {
 		failOrder(w, err)
 		return
@@ -92,32 +92,28 @@ func (h *OrderHandlers) RestaurantGet(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"order": found})
 }
 
-func (h *OrderHandlers) Accept(w http.ResponseWriter, r *http.Request) {
-	h.restaurantTransition(w, r, "orders.accept", order.OrderAccepted)
+func (a *API) acceptOrder(w http.ResponseWriter, r *http.Request) {
+	a.restaurantTransition(w, r, "orders.accept", order.OrderAccepted)
 }
 
-func (h *OrderHandlers) Reject(w http.ResponseWriter, r *http.Request) {
-	h.restaurantTransition(w, r, "orders.reject", order.OrderRejected)
+func (a *API) rejectOrder(w http.ResponseWriter, r *http.Request) {
+	a.restaurantTransition(w, r, "orders.reject", order.OrderRejected)
 }
 
-func (h *OrderHandlers) Preparing(w http.ResponseWriter, r *http.Request) {
-	h.restaurantTransition(w, r, "orders.prepare", order.OrderPreparing)
+func (a *API) preparingOrder(w http.ResponseWriter, r *http.Request) {
+	a.restaurantTransition(w, r, "orders.prepare", order.OrderPreparing)
 }
 
-func (h *OrderHandlers) Ready(w http.ResponseWriter, r *http.Request) {
-	h.restaurantTransition(w, r, "orders.ready", order.OrderReady)
+func (a *API) readyOrder(w http.ResponseWriter, r *http.Request) {
+	a.restaurantTransition(w, r, "orders.ready", order.OrderReady)
 }
 
-func (h *OrderHandlers) restaurantTransition(w http.ResponseWriter, r *http.Request, permission string, next order.OrderStatus) {
-	if !hasPermission(r, permission) {
-		respond(w, 403, map[string]string{"error": "forbidden"})
-		return
-	}
-	restaurantID, id, ok := restaurantOrderIDs(w, r)
+func (a *API) restaurantTransition(w http.ResponseWriter, r *http.Request, permission string, next order.OrderStatus) {
+	restaurantID, id, ok := requireRestaurantOrder(w, r, permission)
 	if !ok {
 		return
 	}
-	moved, err := h.orders.RestaurantTransition(r.Context(), restaurantID, id, next)
+	moved, err := a.orders.RestaurantTransition(r.Context(), restaurantID, id, next)
 	if err != nil {
 		failOrder(w, err)
 		return

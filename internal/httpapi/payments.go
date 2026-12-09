@@ -11,31 +11,21 @@ import (
 	"github.com/ahmed-wassim/wassimo-order/internal/payment"
 )
 
-type PaymentHandlers struct {
-	client *payment.Client
-	orders *app.OrderService
-	flow   *app.PaymentService
-}
-
-func NewPaymentHandlers(client *payment.Client, orders *app.OrderService, flow *app.PaymentService) *PaymentHandlers {
-	return &PaymentHandlers{client: client, orders: orders, flow: flow}
-}
-
-func (h *PaymentHandlers) getOrder(w http.ResponseWriter, r *http.Request, owner, orderID int64) (*order.Order, bool) {
-	o, err := h.orders.Get(r.Context(), owner, orderID)
+func (a *API) orderPaymentID(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
+	owner, orderID, ok := orderIDs(w, r)
+	if !ok {
+		return 0, "", false
+	}
+	o, err := a.orders.Get(r.Context(), owner, orderID)
 	if err != nil {
 		failPayment(w, err)
-		return nil, false
+		return 0, "", false
 	}
-	return o, true
-}
-
-func paymentID(w http.ResponseWriter, o *order.Order) (string, bool) {
 	if o.PaymentID == nil || *o.PaymentID == "" {
 		respond(w, 404, map[string]string{"error": "payment not found"})
-		return "", false
+		return 0, "", false
 	}
-	return *o.PaymentID, true
+	return orderID, *o.PaymentID, true
 }
 
 func failPayment(w http.ResponseWriter, err error) {
@@ -72,12 +62,12 @@ func payableAmountCurrency(o *order.Order) (int64, string) {
 	return o.Total, o.Currency
 }
 
-func (h *PaymentHandlers) Options(w http.ResponseWriter, r *http.Request) {
+func (a *API) paymentOptions(w http.ResponseWriter, r *http.Request) {
 	if _, err := ownerID(r); err != nil {
 		respond(w, 401, map[string]string{"error": "unauthenticated"})
 		return
 	}
-	opts, err := h.client.Options(r.Context(), r.URL.Query().Get("currency"))
+	opts, err := a.payments.Options(r.Context(), r.URL.Query().Get("currency"))
 	if err != nil {
 		failPayment(w, err)
 		return
@@ -91,7 +81,7 @@ type payRequest struct {
 	CustomerDetails   *payment.CustomerDetails `json:"customer_details"`
 }
 
-func (h *PaymentHandlers) Pay(w http.ResponseWriter, r *http.Request) {
+func (a *API) payOrder(w http.ResponseWriter, r *http.Request) {
 	owner, orderID, ok := orderIDs(w, r)
 	if !ok {
 		return
@@ -107,8 +97,9 @@ func (h *PaymentHandlers) Pay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	o, ok := h.getOrder(w, r, owner, orderID)
-	if !ok {
+	o, err := a.orders.Get(r.Context(), owner, orderID)
+	if err != nil {
+		failPayment(w, err)
 		return
 	}
 	if o.Status != order.OrderPending {
@@ -116,7 +107,7 @@ func (h *PaymentHandlers) Pay(w http.ResponseWriter, r *http.Request) {
 			respond(w, 409, map[string]string{"error": "order cannot be paid"})
 			return
 		}
-		pay, err := h.client.GetPayment(r.Context(), *o.PaymentID)
+		pay, err := a.payments.GetPayment(r.Context(), *o.PaymentID)
 		if err != nil {
 			failPayment(w, err)
 			return
@@ -133,7 +124,7 @@ func (h *PaymentHandlers) Pay(w http.ResponseWriter, r *http.Request) {
 		respond(w, 422, map[string]string{"error": "order amount must be positive"})
 		return
 	}
-	result, err := h.flow.Pay(r.Context(), owner, orderID, payment.CreatePaymentRequest{
+	result, err := a.flow.Pay(r.Context(), owner, orderID, payment.CreatePaymentRequest{
 		AmountMinor:       amount,
 		Currency:          currency,
 		ProviderAccountID: in.ProviderAccountID,
@@ -161,20 +152,12 @@ func (h *PaymentHandlers) Pay(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *PaymentHandlers) Status(w http.ResponseWriter, r *http.Request) {
-	owner, orderID, ok := orderIDs(w, r)
+func (a *API) paymentStatus(w http.ResponseWriter, r *http.Request) {
+	orderID, id, ok := a.orderPaymentID(w, r)
 	if !ok {
 		return
 	}
-	o, ok := h.getOrder(w, r, owner, orderID)
-	if !ok {
-		return
-	}
-	id, ok := paymentID(w, o)
-	if !ok {
-		return
-	}
-	pay, err := h.client.GetPayment(r.Context(), id)
+	pay, err := a.payments.GetPayment(r.Context(), id)
 	if err != nil {
 		failPayment(w, err)
 		return
@@ -182,20 +165,12 @@ func (h *PaymentHandlers) Status(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"order_id": orderID, "payment": pay})
 }
 
-func (h *PaymentHandlers) Resolve(w http.ResponseWriter, r *http.Request) {
-	owner, orderID, ok := orderIDs(w, r)
+func (a *API) resolvePayment(w http.ResponseWriter, r *http.Request) {
+	orderID, id, ok := a.orderPaymentID(w, r)
 	if !ok {
 		return
 	}
-	o, ok := h.getOrder(w, r, owner, orderID)
-	if !ok {
-		return
-	}
-	id, ok := paymentID(w, o)
-	if !ok {
-		return
-	}
-	pay, err := h.client.Resolve(r.Context(), id)
+	pay, err := a.payments.Resolve(r.Context(), id)
 	if err != nil {
 		failPayment(w, err)
 		return
@@ -203,11 +178,7 @@ func (h *PaymentHandlers) Resolve(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"order_id": orderID, "payment": pay})
 }
 
-func (h *PaymentHandlers) Refund(w http.ResponseWriter, r *http.Request) {
-	owner, orderID, ok := orderIDs(w, r)
-	if !ok {
-		return
-	}
+func (a *API) refundPayment(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AmountMinor int64  `json:"amount_minor"`
 		Reason      string `json:"reason"`
@@ -216,15 +187,11 @@ func (h *PaymentHandlers) Refund(w http.ResponseWriter, r *http.Request) {
 		respond(w, 400, map[string]string{"error": "amount_minor required"})
 		return
 	}
-	o, ok := h.getOrder(w, r, owner, orderID)
+	orderID, id, ok := a.orderPaymentID(w, r)
 	if !ok {
 		return
 	}
-	id, ok := paymentID(w, o)
-	if !ok {
-		return
-	}
-	refund, err := h.client.RequestRefund(r.Context(), id, in.AmountMinor, in.Reason)
+	refund, err := a.payments.RequestRefund(r.Context(), id, in.AmountMinor, in.Reason)
 	if err != nil {
 		failPayment(w, err)
 		return
@@ -232,25 +199,17 @@ func (h *PaymentHandlers) Refund(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, map[string]any{"order_id": orderID, "refund": refund})
 }
 
-func (h *PaymentHandlers) ResolveRefund(w http.ResponseWriter, r *http.Request) {
-	owner, orderID, ok := orderIDs(w, r)
-	if !ok {
-		return
-	}
+func (a *API) resolveRefund(w http.ResponseWriter, r *http.Request) {
 	refundID := r.PathValue("rid")
 	if refundID == "" {
 		respond(w, 400, map[string]string{"error": "invalid refund id"})
 		return
 	}
-	o, ok := h.getOrder(w, r, owner, orderID)
+	orderID, id, ok := a.orderPaymentID(w, r)
 	if !ok {
 		return
 	}
-	id, ok := paymentID(w, o)
-	if !ok {
-		return
-	}
-	refund, err := h.client.ResolveRefund(r.Context(), id, refundID)
+	refund, err := a.payments.ResolveRefund(r.Context(), id, refundID)
 	if err != nil {
 		failPayment(w, err)
 		return

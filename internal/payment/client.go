@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -107,7 +108,7 @@ type RefundModel struct {
 func (c *Client) Options(ctx context.Context, currency string) (OptionsResponse, error) {
 	path := "/v1/options"
 	if currency != "" {
-		path += "?currency=" + currency
+		path += "?currency=" + url.QueryEscape(currency)
 	}
 	var out OptionsResponse
 	if err := c.do(ctx, http.MethodGet, path, "", nil, &out); err != nil {

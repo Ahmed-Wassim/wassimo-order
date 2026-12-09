@@ -20,6 +20,7 @@ const (
 )
 
 type Rate struct {
+	Quote     string    `json:"quote"`
 	Pair      string    `json:"pair"`
 	Value     string    `json:"value"`
 	Source    string    `json:"source"`
@@ -97,12 +98,13 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 }
 
 func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate, error) {
+	baseURL := strings.TrimRight(s.URL, "/")
 	var u string
 	switch s.Name {
 	case SourceFrankfurter:
-		u = fmt.Sprintf("%s/v2/rate/%s/%s", s.URL, c.base, quote)
+		u = fmt.Sprintf("%s/v2/rate/%s/%s", baseURL, c.base, quote)
 	case SourceERAPI:
-		u = fmt.Sprintf("%s/v6/latest/%s", s.URL, c.base)
+		u = fmt.Sprintf("%s/v6/latest/%s", baseURL, c.base)
 	default:
 		return Rate{}, ErrUnavailable
 	}
@@ -151,7 +153,7 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 			return Rate{}, ErrUnavailable
 		}
 	case SourceERAPI:
-		if payload.Result == "error" || payload.Result != "success" ||
+		if payload.Result != "success" ||
 			!strings.EqualFold(payload.BaseCode, c.base) || payload.TimeLastUpdateUnix <= 0 {
 			return Rate{}, ErrUnavailable
 		}
@@ -166,10 +168,11 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 		return Rate{}, ErrUnavailable
 	}
 	return Rate{
+		Quote:     quote,
 		Pair:      c.base + "/" + quote,
 		Value:     num.String(),
 		Source:    s.Name,
-		FetchedAt: time.Now().UTC(),
+		FetchedAt: time.Now().UTC().Truncate(time.Second),
 		AsOf:      asOf.UTC(),
 	}, nil
 }
