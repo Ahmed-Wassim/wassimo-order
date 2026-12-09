@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ahmed-wassim/wassimo-order/internal/app"
@@ -60,26 +59,11 @@ func run() error {
 		go events.RunPublisher(ctx, cfg.RabbitURL, pool)
 	}
 
-	server := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.New(orders, payments, app.NewPaymentService(payments, store), pool).Routes(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		log.Printf("order listening on :%s (broker=%v)", cfg.Port, cfg.RabbitURL != "")
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-	}()
-
-	select {
-	case err := <-errCh:
-		return fmt.Errorf("HTTP server: %w", err)
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdownCtx)
-	}
+	log.Printf("order listening on :%s (broker=%v)", cfg.Port, cfg.RabbitURL != "")
+	fiberApp := httpapi.New(orders, payments, app.NewPaymentService(payments, store), pool).App()
+	return fiberApp.Listen(":"+cfg.Port, fiber.ListenConfig{
+		GracefulContext:       ctx,
+		ShutdownTimeout:       5 * time.Second,
+		DisableStartupMessage: true,
+	})
 }
