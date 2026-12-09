@@ -2,9 +2,12 @@
 
 The order service owns order records and item snapshots. Its main pieces are:
 
-- `cmd/api`: configuration, dependency wiring, HTTP routes, and RabbitMQ startup.
-- `internal/order`: order handlers, checkout coordination, persistence, and payment-event application.
-- `internal/payment`, `internal/cart`, `internal/catalog`, and `internal/currency`: HTTP integrations and payment workflow.
+- `cmd/api`: configuration loading, dependency wiring, HTTP server lifecycle, and RabbitMQ worker startup.
+- `internal/httpapi`: HTTP routes and handlers.
+- `internal/app`: order and payment workflows; `internal/order`: order types,
+  errors, persistence, and payment-event application.
+- `internal/payment`, `internal/cart`, `internal/catalog`, and `internal/currency`: HTTP integrations and rate lookup.
+- `internal/config`: environment loading and startup validation.
 - `db/schema`: Goose migrations. Run `make migrate` with `DATABASE_URL` set before starting a fresh database.
 
 ## Order and payment flow

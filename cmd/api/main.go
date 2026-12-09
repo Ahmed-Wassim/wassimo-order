@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -23,46 +25,61 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Printf("order service: %v", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("config: %v", err)
+		return fmt.Errorf("config: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
-	cancel()
 	if err != nil {
-		log.Fatalf("db: %v", err)
+		return fmt.Errorf("create database pool: %w", err)
 	}
 	defer pool.Close()
 
-	sources := []currency.Source{{Name: cfg.RateSource, URL: cfg.RateURL}}
-	if cfg.FallbackURL != "" {
-		sources = append(sources, currency.Source{Name: cfg.FallbackSource, URL: cfg.FallbackURL})
+	sources := []currency.Source{{Name: cfg.Rates.PrimarySource, URL: cfg.Rates.PrimaryURL}}
+	if cfg.Rates.FallbackURL != "" {
+		sources = append(sources, currency.Source{Name: cfg.Rates.FallbackSource, URL: cfg.Rates.FallbackURL})
 	}
-	rates := currency.New(cfg.BaseCurrency, cfg.QuoteCurrencies, sources, cfg.RateTimeout)
+	rates := currency.New(cfg.Rates.BaseCurrency, cfg.Rates.QuoteCurrencies, sources, cfg.Rates.Timeout())
 	store := order.NewStore(pool)
-	orders := app.NewOrderService(store, cart.New(cfg.CartURL), catalog.New(cfg.CatalogURL), rates, cfg.BaseCurrency, cfg.ChargeCurrencies)
-	pay := payment.NewClient(cfg.PaymentURL, cfg.PaymentAPIKey)
-	r := httpapi.New(orders, pay, app.NewPaymentService(pay, store), pool).Routes()
+	orders := app.NewOrderService(store, cart.New(cfg.Services.CartURL), catalog.New(cfg.Services.CatalogURL), rates, cfg.Rates.BaseCurrency, cfg.Rates.ChargeCurrencies)
+	payments := payment.NewClient(cfg.Payment.URL, cfg.Payment.APIKey)
 
-	appCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if cfg.RabbitURL != "" {
-		go events.Run(appCtx, cfg.RabbitURL, store.ConsumePaymentEvent)
-		go events.RunPublisher(appCtx, cfg.RabbitURL, pool)
+		go events.Run(ctx, cfg.RabbitURL, store.ConsumePaymentEvent)
+		go events.RunPublisher(ctx, cfg.RabbitURL, pool)
 	}
 
-	srv := &http.Server{Addr: ":" + cfg.Port, Handler: r}
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           httpapi.New(orders, payments, app.NewPaymentService(payments, store), pool).Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("order listening on :%s (broker=%v)", cfg.Port, cfg.RabbitURL != "")
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
 		}
 	}()
 
-	<-appCtx.Done()
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelShutdown()
-	_ = srv.Shutdown(shutdownCtx)
+	select {
+	case err := <-errCh:
+		return fmt.Errorf("HTTP server: %w", err)
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdownCtx)
+	}
 }
