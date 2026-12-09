@@ -40,53 +40,28 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 		return PayResult{}, err
 	}
 
-	if attempt.RequestHash != hash {
-		if attempt.PaymentID == nil {
-			return PayResult{}, order.ErrPaymentAttemptConflict
-		}
-		current, err := w.api.GetPayment(ctx, *attempt.PaymentID)
+	var current payment.PaymentModel
+	if attempt.PaymentID != nil {
+		current, err = w.api.GetPayment(ctx, *attempt.PaymentID)
 		if err != nil {
 			return PayResult{}, err
 		}
-		if current.Status != order.PaymentFailed && current.Status != order.PaymentExpired {
+		if current.Status == order.PaymentFailed || current.Status == order.PaymentExpired {
+			if attempt, err = w.retryAttempt(ctx, userID, orderID, attempt.ID, current.Status, hash); err != nil {
+				return PayResult{}, err
+			}
+		} else if attempt.RequestHash != hash {
 			return PayResult{}, order.ErrPaymentAttemptConflict
 		}
-		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, current.Status); err != nil {
-			return PayResult{}, err
-		}
-		attempt, err = w.orders.PreparePaymentAttempt(ctx, userID, orderID, hash)
-		if err != nil {
-			return PayResult{}, err
-		}
+	} else if attempt.RequestHash != hash {
+		return PayResult{}, order.ErrPaymentAttemptConflict
 	}
 
-	var current payment.PaymentModel
 	if attempt.PaymentID == nil {
 		current, err = w.create(ctx, userID, orderID, attempt, in)
 		if err != nil {
 			return PayResult{}, err
 		}
-		attempt.PaymentID = &current.ID
-	} else {
-		current, err = w.api.GetPayment(ctx, *attempt.PaymentID)
-		if err != nil {
-			return PayResult{}, err
-		}
-	}
-
-	if current.Status == order.PaymentFailed || current.Status == order.PaymentExpired {
-		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, current.Status); err != nil {
-			return PayResult{}, err
-		}
-		attempt, err = w.orders.PreparePaymentAttempt(ctx, userID, orderID, hash)
-		if err != nil {
-			return PayResult{}, err
-		}
-		current, err = w.create(ctx, userID, orderID, attempt, in)
-		if err != nil {
-			return PayResult{}, err
-		}
-		attempt.PaymentID = &current.ID
 	}
 
 	current = w.resolveProcessing(ctx, current)
@@ -127,6 +102,14 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 		return PayResult{}, err
 	}
 	return PayResult{PaymentID: current.ID, Status: latest.Status}, fmt.Errorf("%w: %v", ErrChargeUncertain, err)
+}
+
+func (w *PaymentService) retryAttempt(ctx context.Context, userID, orderID, attemptID int64,
+	status order.PaymentStatus, hash string) (*order.PaymentAttempt, error) {
+	if err := w.orders.UpdatePaymentAttemptStatus(ctx, attemptID, status); err != nil {
+		return nil, err
+	}
+	return w.orders.PreparePaymentAttempt(ctx, userID, orderID, hash)
 }
 
 func (w *PaymentService) resolveProcessing(ctx context.Context, current payment.PaymentModel) payment.PaymentModel {

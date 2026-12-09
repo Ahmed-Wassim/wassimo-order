@@ -54,18 +54,16 @@ func runOnce(ctx context.Context, url string, handle Handler) error {
 	if _, err := ch.QueueDeclare(DLQName, true, false, false, false, nil); err != nil {
 		return err
 	}
-	_ = ch.QueueUnbind(DLQName, "#", DeadExchange, nil)
-	for _, key := range []string{EventPaymentSucceeded, EventPaymentFailed} {
-		if err := ch.QueueBind(DLQName, key, DeadExchange, false, nil); err != nil {
-			return err
-		}
-	}
 	if _, err := ch.QueueDeclare(QueueName, true, false, false, false, amqp.Table{
 		"x-dead-letter-exchange": DeadExchange,
 	}); err != nil {
 		return err
 	}
+	_ = ch.QueueUnbind(DLQName, "#", DeadExchange, nil)
 	for _, key := range []string{EventPaymentSucceeded, EventPaymentFailed} {
+		if err := ch.QueueBind(DLQName, key, DeadExchange, false, nil); err != nil {
+			return err
+		}
 		if err := ch.QueueBind(QueueName, key, ExchangeName, false, nil); err != nil {
 			return err
 		}

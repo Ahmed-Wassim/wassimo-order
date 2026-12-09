@@ -23,7 +23,9 @@ func NewOrderService(store *order.Store, carts *cart.Client, catalog *catalog.Cl
 	rates *currency.Client, base string, allowed []string) *OrderService {
 	chargeCurrencies := make(map[string]bool, len(allowed))
 	for _, code := range allowed {
-		chargeCurrencies[code] = true
+		if c := strings.ToUpper(strings.TrimSpace(code)); c != "" {
+			chargeCurrencies[c] = true
+		}
 	}
 	return &OrderService{
 		store: store, carts: carts, catalog: catalog, rates: rates,

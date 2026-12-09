@@ -15,6 +15,9 @@ import (
 )
 
 func (s *Store) ConsumePaymentEvent(ctx context.Context, env events.Envelope) error {
+	if !strings.HasPrefix(env.Payload.Reference, "order:") {
+		return nil
+	}
 	switch env.EventType {
 	case events.EventPaymentSucceeded:
 		return s.consumePaymentSucceeded(ctx, env)
@@ -48,9 +51,6 @@ func (s *Store) withEvent(ctx context.Context, env events.Envelope, fn func(cont
 }
 
 func (s *Store) consumePaymentSucceeded(ctx context.Context, env events.Envelope) error {
-	if !strings.HasPrefix(env.Payload.Reference, "order:") {
-		return nil
-	}
 	return s.withEvent(ctx, env, func(ctx context.Context, tx pgx.Tx) error {
 		var attemptID, orderID, userID, restaurantID, totalCents int64
 		var expectedAmount int64
@@ -130,9 +130,6 @@ func paymentSuccessMatches(env events.Envelope, attempt PaymentAttempt) bool {
 }
 
 func (s *Store) consumePaymentFailed(ctx context.Context, env events.Envelope) error {
-	if !strings.HasPrefix(env.Payload.Reference, "order:") {
-		return nil
-	}
 	return s.withEvent(ctx, env, func(ctx context.Context, tx pgx.Tx) error {
 		var attemptID, orderID int64
 		var reference string

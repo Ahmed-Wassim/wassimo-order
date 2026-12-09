@@ -80,7 +80,9 @@ func isDuplicateKey(err error) bool {
 }
 
 func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, error) {
-	original, err := s.getByKey(ctx, in.UserID, in.IdempotencyKey)
+	original, err := s.read(ctx,
+		`SELECT `+orderColumns+` FROM orders WHERE user_id=$1 AND idempotency_key=$2`,
+		in.UserID, in.IdempotencyKey)
 	if err != nil {
 		return nil, err
 	}
@@ -328,17 +330,6 @@ func (s *Store) itemsByOrders(ctx context.Context, orderIDs []int64) (map[int64]
 		out[orderID] = append(out[orderID], l)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) getByKey(ctx context.Context, userID int64, key string) (*Order, error) {
-	var id int64
-	err := s.pool.QueryRow(ctx,
-		`SELECT id FROM orders WHERE user_id=$1 AND idempotency_key=$2`, userID, key,
-	).Scan(&id)
-	if err != nil {
-		return nil, fmt.Errorf("get by key: %w", err)
-	}
-	return s.Get(ctx, userID, id)
 }
 
 func sameRequest(o *Order, in CreateInput) bool {
