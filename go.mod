@@ -3,6 +3,7 @@ module github.com/ahmed-wassim/wassimo-order
 go 1.26.3
 
 require (
+	github.com/caarlos0/env/v11 v11.4.2
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/joho/godotenv v1.5.1
 	github.com/rabbitmq/amqp091-go v1.17.0

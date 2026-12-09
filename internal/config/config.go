@@ -1,39 +1,50 @@
 package config
 
 import (
-	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
-
-	"github.com/ahmed-wassim/wassimo-order/internal/currency"
 )
 
-const fallbackDisabled = "off"
-
 type Config struct {
-	Port        string
-	DatabaseURL string
-	CartURL     string
-	CatalogURL  string
+	Port        string `env:"PORT" envDefault:"8080"`
+	DatabaseURL string `env:"DATABASE_URL,required,notEmpty"`
+	RabbitURL   string `env:"RABBITMQ_URL"`
 
-	RateURL          string
-	RateTimeout      time.Duration
-	BaseCurrency     string
-	QuoteCurrencies  []string
-	ChargeCurrencies []string
+	Services ServicesConfig
+	Payment  PaymentConfig
+	Rates    RatesConfig
+}
 
-	RateSource     string
-	FallbackURL    string
-	FallbackSource string
+type ServicesConfig struct {
+	CartURL    string `env:"CART_SERVICE_URL,required,notEmpty"`
+	CatalogURL string `env:"CATALOG_SERVICE_URL,required,notEmpty"`
+}
 
-	RabbitURL string
+type PaymentConfig struct {
+	URL    string `env:"PAYMENT_SERVICE_URL,required,notEmpty"`
+	APIKey string `env:"PAYMENT_API_KEY,required,notEmpty"`
+}
 
-	PaymentURL    string
-	PaymentAPIKey string
+type RatesConfig struct {
+	PrimaryURL       string   `env:"RATE_PRIMARY_URL" envDefault:"https://api.frankfurter.dev"`
+	PrimarySource    string   `env:"RATE_SOURCE" envDefault:"frankfurter"`
+	FallbackURL      string   `env:"RATE_FALLBACK_URL" envDefault:"https://open.er-api.com"`
+	FallbackSource   string   `env:"RATE_FALLBACK_SOURCE" envDefault:"er-api"`
+	TimeoutMS        int      `env:"RATE_TIMEOUT_MS" envDefault:"2000"`
+	BaseCurrency     string   `env:"RATE_BASE" envDefault:"EGP"`
+	QuoteCurrencies  []string `env:"RATE_QUOTES"`
+	ChargeCurrencies []string `env:"CHARGE_CURRENCIES"`
+}
+
+func (r RatesConfig) Timeout() time.Duration {
+	if r.TimeoutMS <= 0 {
+		return 2 * time.Second
+	}
+	return time.Duration(r.TimeoutMS) * time.Millisecond
 }
 
 func Load() (Config, error) {
@@ -41,95 +52,17 @@ func Load() (Config, error) {
 		_ = godotenv.Load()
 	}
 
-	cfg := Config{
-		Port:        getEnv("PORT", "8080"),
-		DatabaseURL: os.Getenv("DATABASE_URL"),
-		CartURL:     os.Getenv("CART_SERVICE_URL"),
-		CatalogURL:  os.Getenv("CATALOG_SERVICE_URL"),
+	cfg, err := env.ParseAs[Config]()
+	if err != nil {
+		return Config{}, err
+	}
 
-		RateURL:          getEnv("RATE_PRIMARY_URL", "https://api.frankfurter.dev"),
-		RateTimeout:      durationEnv("RATE_TIMEOUT_MS", 2000),
-		BaseCurrency:     strings.ToUpper(strings.TrimSpace(getEnv("RATE_BASE", "EGP"))),
-		QuoteCurrencies:  listEnv("RATE_QUOTES"),
-		ChargeCurrencies: listEnv("CHARGE_CURRENCIES"),
-		RateSource:       getEnv("RATE_SOURCE", currency.SourceFrankfurter),
-		FallbackURL:      fallbackEnv(),
-		FallbackSource:   getEnv("RATE_FALLBACK_SOURCE", currency.SourceERAPI),
-
-		RabbitURL: os.Getenv("RABBITMQ_URL"),
-
-		PaymentURL:    os.Getenv("PAYMENT_SERVICE_URL"),
-		PaymentAPIKey: os.Getenv("PAYMENT_API_KEY"),
+	cfg.Rates.BaseCurrency = strings.ToUpper(strings.TrimSpace(cfg.Rates.BaseCurrency))
+	if strings.EqualFold(strings.TrimSpace(cfg.Rates.FallbackURL), "off") {
+		cfg.Rates.FallbackURL = ""
 	}
-	if len(cfg.ChargeCurrencies) == 0 {
-		cfg.ChargeCurrencies = uniqueUpper(
-			append([]string{cfg.BaseCurrency}, cfg.QuoteCurrencies...))
-	}
-	if cfg.DatabaseURL == "" {
-		return Config{}, fmt.Errorf("DATABASE_URL is required")
-	}
-	if cfg.CartURL == "" {
-		return Config{}, fmt.Errorf("CART_SERVICE_URL is required")
-	}
-	if cfg.CatalogURL == "" {
-		return Config{}, fmt.Errorf("CATALOG_SERVICE_URL is required")
-	}
-	if cfg.PaymentURL == "" {
-		return Config{}, fmt.Errorf("PAYMENT_SERVICE_URL is required")
-	}
-	if cfg.PaymentAPIKey == "" {
-		return Config{}, fmt.Errorf("PAYMENT_API_KEY is required")
+	if len(cfg.Rates.ChargeCurrencies) == 0 {
+		cfg.Rates.ChargeCurrencies = append([]string{cfg.Rates.BaseCurrency}, cfg.Rates.QuoteCurrencies...)
 	}
 	return cfg, nil
-}
-
-func getEnv(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
-func listEnv(key string) []string {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return nil
-	}
-	return uniqueUpper(strings.Split(raw, ","))
-}
-
-func durationEnv(key string, fallback time.Duration) time.Duration {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return fallback
-	}
-	ms, err := strconv.Atoi(raw)
-	if err != nil || ms <= 0 {
-		return fallback
-	}
-	return time.Duration(ms) * time.Millisecond
-}
-
-func fallbackEnv() string {
-	raw := strings.TrimSpace(os.Getenv("RATE_FALLBACK_URL"))
-	if strings.EqualFold(raw, fallbackDisabled) {
-		return ""
-	}
-	if raw == "" {
-		return "https://open.er-api.com"
-	}
-	return raw
-}
-
-func uniqueUpper(in []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		s = strings.ToUpper(strings.TrimSpace(s))
-		if s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }
