@@ -30,27 +30,30 @@ type Rate struct {
 
 var ErrUnavailable = errors.New("exchange rate unavailable")
 
-type Source struct {
-	Name string
-	URL  string
+type source struct {
+	name string
+	url  string
 }
 
 type Client struct {
 	base    string
 	quotes  map[string]bool
-	sources []Source
+	sources []source
 	http    *http.Client
 }
 
-func New(base string, quotes []string, sources []Source, timeout time.Duration) *Client {
+func New(base string, quotes []string, primaryURL, primarySource, fallbackURL, fallbackSource string, timeout time.Duration) *Client {
 	c := &Client{
-		base:    strings.ToUpper(strings.TrimSpace(base)),
-		quotes:  map[string]bool{},
-		sources: sources,
-		http:    &http.Client{Timeout: timeout},
+		base:   strings.ToUpper(strings.TrimSpace(base)),
+		quotes: map[string]bool{},
+		http:   &http.Client{Timeout: timeout},
 	}
 	for _, q := range quotes {
 		c.quotes[strings.ToUpper(strings.TrimSpace(q))] = true
+	}
+	c.sources = append(c.sources, source{name: primarySource, url: primaryURL})
+	if fallbackURL != "" && !strings.EqualFold(strings.TrimSpace(fallbackURL), "off") {
+		c.sources = append(c.sources, source{name: fallbackSource, url: fallbackURL})
 	}
 	return c
 }
@@ -97,10 +100,11 @@ func (c *Client) QuoteAll(ctx context.Context) ([]Rate, []string) {
 	return good, broken
 }
 
-func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate, error) {
-	baseURL := strings.TrimRight(s.URL, "/")
+func (c *Client) fetchSource(ctx context.Context, s source, quote string) (Rate, error) {
+	baseURL := strings.TrimRight(s.url, "/")
 	var u string
-	switch s.Name {
+	var err error
+	switch s.name {
 	case SourceFrankfurter:
 		u = fmt.Sprintf("%s/v2/rate/%s/%s", baseURL, c.base, quote)
 	case SourceERAPI:
@@ -142,7 +146,7 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 
 	var num json.Number
 	var asOf time.Time
-	switch s.Name {
+	switch s.name {
 	case SourceFrankfurter:
 		if !strings.EqualFold(payload.Base, c.base) || !strings.EqualFold(payload.Quote, quote) {
 			return Rate{}, ErrUnavailable
@@ -171,7 +175,7 @@ func (c *Client) fetchSource(ctx context.Context, s Source, quote string) (Rate,
 		Quote:     quote,
 		Pair:      c.base + "/" + quote,
 		Value:     num.String(),
-		Source:    s.Name,
+		Source:    s.name,
 		FetchedAt: time.Now().UTC().Truncate(time.Second),
 		AsOf:      asOf.UTC(),
 	}, nil
@@ -193,7 +197,6 @@ func Convert(totalMinor int64, baseCode, quoteCode string, r Rate) (int64, error
 	if err != nil {
 		return 0, err
 	}
-
 	exact := new(big.Rat).Mul(rat, new(big.Rat).SetInt64(totalMinor))
 	shift := quoteScale - baseScale
 	if shift > 0 {

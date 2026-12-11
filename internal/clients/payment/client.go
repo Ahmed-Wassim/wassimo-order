@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ahmed-wassim/wassimo-order/internal/order"
+	domorder "github.com/ahmed-wassim/wassimo-order/internal/domain/order"
 )
 
 var ErrUnavailable = errors.New("payment service unavailable")
@@ -28,6 +28,8 @@ func (e *StatusError) Error() string {
 	}
 	return fmt.Sprintf("payment %d", e.Status)
 }
+
+func (e *StatusError) HTTPStatus() int { return e.Status }
 
 type Client struct {
 	baseURL string
@@ -74,18 +76,18 @@ type CreatePaymentRequest struct {
 }
 
 type PaymentModel struct {
-	ID                     string              `json:"id"`
-	Reference              string              `json:"reference"`
-	AmountMinor            int64               `json:"amount_minor"`
-	Currency               string              `json:"currency"`
-	Status                 order.PaymentStatus `json:"status"`
-	StatusDetail           string              `json:"status_detail"`
-	CapturedMinor          int64               `json:"captured_minor"`
-	RefundedConfirmedMinor int64               `json:"refunded_confirmed_minor"`
-	Method                 *string             `json:"method"`
-	CustomerDetails        *CustomerDetails    `json:"customer_details"`
-	CreatedAt              string              `json:"created_at"`
-	UpdatedAt              string              `json:"updated_at"`
+	ID                     string                 `json:"id"`
+	Reference              string                 `json:"reference"`
+	AmountMinor            int64                  `json:"amount_minor"`
+	Currency               string                 `json:"currency"`
+	Status                 domorder.PaymentStatus `json:"status"`
+	StatusDetail           string                 `json:"status_detail"`
+	CapturedMinor          int64                  `json:"captured_minor"`
+	RefundedConfirmedMinor int64                  `json:"refunded_confirmed_minor"`
+	Method                 *string                `json:"method"`
+	CustomerDetails        *CustomerDetails       `json:"customer_details"`
+	CreatedAt              string                 `json:"created_at"`
+	UpdatedAt              string                 `json:"updated_at"`
 }
 
 type ChargeResponse struct {
@@ -111,42 +113,27 @@ func (c *Client) Options(ctx context.Context, currency string) (OptionsResponse,
 		path += "?currency=" + url.QueryEscape(currency)
 	}
 	var out OptionsResponse
-	if err := c.do(ctx, http.MethodGet, path, "", nil, &out); err != nil {
-		return OptionsResponse{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodGet, path, "", nil, &out)
 }
 
 func (c *Client) CreatePayment(ctx context.Context, idemKey string, req CreatePaymentRequest) (PaymentModel, error) {
 	var out PaymentModel
-	if err := c.do(ctx, http.MethodPost, "/v1/payments", idemKey, req, &out); err != nil {
-		return PaymentModel{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodPost, "/v1/payments", idemKey, req, &out)
 }
 
 func (c *Client) Charge(ctx context.Context, paymentID string) (ChargeResponse, error) {
 	var out ChargeResponse
-	if err := c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/charge", "", nil, &out); err != nil {
-		return ChargeResponse{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/charge", "", nil, &out)
 }
 
 func (c *Client) GetPayment(ctx context.Context, paymentID string) (PaymentModel, error) {
 	var out PaymentModel
-	if err := c.do(ctx, http.MethodGet, "/v1/payments/"+paymentID, "", nil, &out); err != nil {
-		return PaymentModel{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodGet, "/v1/payments/"+paymentID, "", nil, &out)
 }
 
 func (c *Client) Resolve(ctx context.Context, paymentID string) (PaymentModel, error) {
 	var out PaymentModel
-	if err := c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/resolve", "", nil, &out); err != nil {
-		return PaymentModel{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/resolve", "", nil, &out)
 }
 
 func (c *Client) RequestRefund(ctx context.Context, paymentID string, amountMinor int64, reason string) (RefundModel, error) {
@@ -155,18 +142,12 @@ func (c *Client) RequestRefund(ctx context.Context, paymentID string, amountMino
 		body["reason"] = reason
 	}
 	var out RefundModel
-	if err := c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/refunds", "", body, &out); err != nil {
-		return RefundModel{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/refunds", "", body, &out)
 }
 
 func (c *Client) ResolveRefund(ctx context.Context, paymentID, refundID string) (RefundModel, error) {
 	var out RefundModel
-	if err := c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/refunds/"+refundID+"/resolve", "", nil, &out); err != nil {
-		return RefundModel{}, err
-	}
-	return out, nil
+	return out, c.do(ctx, http.MethodPost, "/v1/payments/"+paymentID+"/refunds/"+refundID+"/resolve", "", nil, &out)
 }
 
 func (c *Client) do(ctx context.Context, method, path, idemKey string, body any, out any) error {
@@ -191,7 +172,6 @@ func (c *Client) do(ctx context.Context, method, path, idemKey string, body any,
 	if idemKey != "" {
 		req.Header.Set("Idempotency-Key", idemKey)
 	}
-
 	res, err := c.http.Do(req)
 	if err != nil {
 		return ErrUnavailable
@@ -201,16 +181,13 @@ func (c *Client) do(ctx context.Context, method, path, idemKey string, body any,
 
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		if out != nil && len(data) > 0 {
-			if err := json.Unmarshal(data, out); err != nil {
-				return err
-			}
+			return json.Unmarshal(data, out)
 		}
 		return nil
 	}
 	if res.StatusCode >= 500 {
 		return ErrUnavailable
 	}
-
 	code := ""
 	var errBody struct {
 		Error string `json:"error"`

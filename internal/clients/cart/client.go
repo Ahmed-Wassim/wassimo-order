@@ -42,22 +42,18 @@ func (c *Client) GetCart(ctx context.Context, userID int64) (*Cart, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cart read build request: %w", err)
 	}
-
 	req.Header.Set("X-User-Id", fmt.Sprintf("%d", userID))
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cart read call: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("cart read status %d", resp.StatusCode)
 	}
-
 	var envelope struct {
 		Cart *Cart `json:"cart"`
 	}
-
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		return nil, fmt.Errorf("cart read decode: %w", err)
 	}

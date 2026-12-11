@@ -37,7 +37,6 @@ func (c *Client) Lookup(ctx context.Context, ids []int64) (map[int64]Item, error
 	if len(ids) == 0 {
 		return out, nil
 	}
-
 	texts := make([]string, 0, len(ids))
 	for _, id := range ids {
 		texts = append(texts, fmt.Sprintf("%d", id))
