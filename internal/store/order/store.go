@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ahmed-wassim/wassimo-order/internal/domain/order"
 	"github.com/ahmed-wassim/wassimo-order/internal/events"
 )
 
@@ -23,23 +24,23 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-func allowed(from, next OrderStatus) bool {
+func allowed(from, next order.OrderStatus) bool {
 	switch {
-	case from == OrderPaid && (next == OrderAccepted || next == OrderRejected):
+	case from == order.OrderPaid && (next == order.OrderAccepted || next == order.OrderRejected):
 		return true
-	case from == OrderAccepted && next == OrderPreparing:
+	case from == order.OrderAccepted && next == order.OrderPreparing:
 		return true
-	case from == OrderPreparing && next == OrderReady:
+	case from == order.OrderPreparing && next == order.OrderReady:
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *Store) Create(ctx context.Context, in CreateInput) (*Order, error) {
+func (s *Store) Create(ctx context.Context, in order.CreateInput) (*order.Order, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	defer tx.Rollback(ctx)
 	var orderID int64
@@ -49,7 +50,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (*Order, error) {
 		                     exchange_rate_used, exchange_rate_source, exchange_rate_fetched_at,
 		                     exchange_rate_as_of, delivery_address)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		in.UserID, in.BranchID, in.RestaurantID, OrderPending, in.Total, in.Currency, in.IdempotencyKey,
+		in.UserID, in.BranchID, in.RestaurantID, order.OrderPending, in.Total, in.Currency, in.IdempotencyKey,
 		in.ChargeCurrency, in.ChargeAmountMinor, in.ExchangeRateUsed, in.ExchangeRateSource,
 		in.ExchangeRateFetchedAt, in.ExchangeRateAsOf, in.DeliveryAddress,
 	).Scan(&orderID)
@@ -69,7 +70,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (*Order, error) {
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	return s.Get(ctx, in.UserID, orderID)
 }
@@ -79,7 +80,7 @@ func isDuplicateKey(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, error) {
+func (s *Store) replayOrConflict(ctx context.Context, in order.CreateInput) (*order.Order, error) {
 	original, err := s.read(ctx,
 		`SELECT `+orderColumns+` FROM orders WHERE user_id=$1 AND idempotency_key=$2`,
 		in.UserID, in.IdempotencyKey)
@@ -90,20 +91,20 @@ func (s *Store) replayOrConflict(ctx context.Context, in CreateInput) (*Order, e
 	if in.ChargeCurrency != nil {
 		charge = *in.ChargeCurrency
 	}
-	if sameRequest(original, in) && original.chargedCurrency() == charge {
+	if sameRequest(original, in) && original.ChargedCurrency() == charge {
 		return original, nil
 	}
-	return nil, ErrKeyConflict
+	return nil, order.ErrKeyConflict
 }
 
-func (s *Store) Cancel(ctx context.Context, userID, orderID int64) (*Order, error) {
+func (s *Store) Cancel(ctx context.Context, userID, orderID int64) (*order.Order, error) {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE orders SET status=$1, updated_at=NOW()
 		 WHERE id=$2 AND user_id=$3 AND status=$4`,
-		OrderCancelled, orderID, userID, OrderPending,
+		order.OrderCancelled, orderID, userID, order.OrderPending,
 	)
 	if err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	if tag.RowsAffected() == 0 {
 		var exists bool
@@ -111,29 +112,29 @@ func (s *Store) Cancel(ctx context.Context, userID, orderID int64) (*Order, erro
 			`SELECT EXISTS (SELECT 1 FROM orders WHERE id=$1 AND user_id=$2)`,
 			orderID, userID,
 		).Scan(&exists); err != nil {
-			return nil, ErrStoreDown
+			return nil, order.ErrStoreDown
 		}
 		if !exists {
-			return nil, ErrNoOrder
+			return nil, order.ErrNoOrder
 		}
-		return nil, ErrBadMove
+		return nil, order.ErrBadMove
 	}
 	return s.Get(ctx, userID, orderID)
 }
 
-func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID int64, next OrderStatus) (*Order, error) {
+func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID int64, next order.OrderStatus) (*order.Order, error) {
 	eventType, ok := events.OrderEventType(string(next))
 	if !ok {
-		return nil, ErrBadMove
+		return nil, order.ErrBadMove
 	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	defer tx.Rollback(ctx)
 
-	var current OrderStatus
+	var current order.OrderStatus
 	var userID, branchID, total int64
 	var currency string
 	var addressJSON []byte
@@ -143,13 +144,13 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 		orderID, restaurantID,
 	).Scan(&current, &userID, &branchID, &total, &currency, &addressJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNoOrder
+		return nil, order.ErrNoOrder
 	}
 	if err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	if !allowed(current, next) {
-		return nil, ErrBadMove
+		return nil, order.ErrBadMove
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -160,7 +161,7 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 	}
 
 	var eventAddress json.RawMessage
-	if next == OrderReady {
+	if next == order.OrderReady {
 		eventAddress = json.RawMessage(addressJSON)
 	}
 	payload, err := json.Marshal(events.OrderStatusPayload{
@@ -185,7 +186,7 @@ func (s *Store) RestaurantTransition(ctx context.Context, restaurantID, orderID 
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, ErrStoreDown
+		return nil, order.ErrStoreDown
 	}
 	return s.GetForRestaurant(ctx, restaurantID, orderID)
 }
@@ -199,21 +200,21 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanOrderRow(row rowScanner) (*Order, error) {
-	var o Order
+func scanOrderRow(row rowScanner) (*order.Order, error) {
+	var o order.Order
 	var chargeCurrency sql.NullString
 	var amountMinor sql.NullInt64
 	var rate, source sql.NullString
 	var fetched, asOf, paidAt sql.NullTime
 	var paymentID sql.NullString
-	var address *DeliveryAddress
+	var address *order.DeliveryAddress
 	err := row.Scan(
 		&o.ID, &o.UserID, &o.BranchID, &o.RestaurantID, &o.Status, &o.Total, &o.Currency,
 		&chargeCurrency, &amountMinor, &rate, &source, &fetched, &asOf, &paidAt, &paymentID,
 		&address)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNoOrder
+			return nil, order.ErrNoOrder
 		}
 		return nil, fmt.Errorf("scan order: %w", err)
 	}
@@ -237,19 +238,19 @@ func scanOrderRow(row rowScanner) (*Order, error) {
 	return &o, nil
 }
 
-func (s *Store) Get(ctx context.Context, userID, orderID int64) (*Order, error) {
+func (s *Store) Get(ctx context.Context, userID, orderID int64) (*order.Order, error) {
 	return s.read(ctx,
 		`SELECT `+orderColumns+` FROM orders WHERE id=$1 AND user_id=$2`,
 		orderID, userID)
 }
 
-func (s *Store) GetForRestaurant(ctx context.Context, restaurantID, orderID int64) (*Order, error) {
+func (s *Store) GetForRestaurant(ctx context.Context, restaurantID, orderID int64) (*order.Order, error) {
 	return s.read(ctx,
 		`SELECT `+orderColumns+` FROM orders WHERE id=$1 AND COALESCE(restaurant_id,0)=$2`,
 		orderID, restaurantID)
 }
 
-func (s *Store) read(ctx context.Context, query string, args ...any) (*Order, error) {
+func (s *Store) read(ctx context.Context, query string, args ...any) (*order.Order, error) {
 	o, err := scanOrderRow(s.pool.QueryRow(ctx, query, args...))
 	if err != nil {
 		return nil, err
@@ -260,12 +261,12 @@ func (s *Store) read(ctx context.Context, query string, args ...any) (*Order, er
 	}
 	o.Items = items[o.ID]
 	if o.Items == nil {
-		o.Items = []OrderItem{}
+		o.Items = []order.OrderItem{}
 	}
 	return o, nil
 }
 
-func (s *Store) ListRestaurant(ctx context.Context, restaurantID int64, status string) ([]Order, error) {
+func (s *Store) ListRestaurant(ctx context.Context, restaurantID int64, status string) ([]order.Order, error) {
 	query := `SELECT ` + orderColumns + ` FROM orders WHERE COALESCE(restaurant_id,0)=$1`
 	args := []any{restaurantID}
 	if status != "" {
@@ -280,14 +281,14 @@ func (s *Store) ListRestaurant(ctx context.Context, restaurantID int64, status s
 	}
 	defer rows.Close()
 
-	out := []Order{}
+	out := []order.Order{}
 	ids := []int64{}
 	for rows.Next() {
 		o, err := scanOrderRow(rows)
 		if err != nil {
 			return nil, err
 		}
-		o.Items = []OrderItem{}
+		o.Items = []order.OrderItem{}
 		out = append(out, *o)
 		ids = append(ids, o.ID)
 	}
@@ -310,7 +311,7 @@ func (s *Store) ListRestaurant(ctx context.Context, restaurantID int64, status s
 	return out, nil
 }
 
-func (s *Store) itemsByOrders(ctx context.Context, orderIDs []int64) (map[int64][]OrderItem, error) {
+func (s *Store) itemsByOrders(ctx context.Context, orderIDs []int64) (map[int64][]order.OrderItem, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT order_id, catalog_item_id, name, price_cents, currency, qty
 		 FROM order_items WHERE order_id = ANY($1) ORDER BY order_id, id`, orderIDs,
@@ -320,10 +321,10 @@ func (s *Store) itemsByOrders(ctx context.Context, orderIDs []int64) (map[int64]
 	}
 	defer rows.Close()
 
-	out := map[int64][]OrderItem{}
+	out := map[int64][]order.OrderItem{}
 	for rows.Next() {
 		var orderID int64
-		var l OrderItem
+		var l order.OrderItem
 		if err := rows.Scan(&orderID, &l.CatalogItemID, &l.Name, &l.PriceCents, &l.Currency, &l.Qty); err != nil {
 			return nil, fmt.Errorf("scan line: %w", err)
 		}
@@ -332,12 +333,12 @@ func (s *Store) itemsByOrders(ctx context.Context, orderIDs []int64) (map[int64]
 	return out, rows.Err()
 }
 
-func sameRequest(o *Order, in CreateInput) bool {
+func sameRequest(o *order.Order, in order.CreateInput) bool {
 	if o.BranchID != in.BranchID || !reflect.DeepEqual(o.DeliveryAddress, in.DeliveryAddress) ||
 		len(o.Items) != len(in.Items) {
 		return false
 	}
-	byID := make(map[int64]OrderItem, len(o.Items))
+	byID := make(map[int64]order.OrderItem, len(o.Items))
 	for _, l := range o.Items {
 		byID[l.CatalogItemID] = l
 	}
@@ -348,4 +349,8 @@ func sameRequest(o *Order, in CreateInput) bool {
 		}
 	}
 	return true
+}
+
+func (s *Store) BeginTx(ctx context.Context) (pgx.Tx, error) {
+	return s.pool.Begin(ctx)
 }
