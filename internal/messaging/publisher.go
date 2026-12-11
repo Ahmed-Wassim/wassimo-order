@@ -1,4 +1,4 @@
-package events
+package messaging
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
+
+	"github.com/ahmed-wassim/wassimo-order/internal/events"
 )
 
 const (
@@ -74,7 +76,7 @@ func publishPending(ctx context.Context, url string, pool *pgxpool.Pool) error {
 		body, err := json.Marshal(map[string]any{
 			"event_id":       row.EventID,
 			"event_type":     row.EventType,
-			"version":        EventVersion1,
+			"version":        events.EventVersion1,
 			"occurred_at":    row.OccurredAt.UTC().Format(time.RFC3339),
 			"correlation_id": row.CorrelationID,
 			"producer":       row.Producer,

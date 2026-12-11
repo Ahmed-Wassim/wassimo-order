@@ -1,4 +1,4 @@
-package events
+package messaging
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+
+	"github.com/ahmed-wassim/wassimo-order/internal/events"
 )
 
 const (
@@ -15,7 +17,7 @@ const (
 	DLQName      = "orders.payment-events.dead"
 )
 
-type Handler func(ctx context.Context, env Envelope) error
+type Handler func(ctx context.Context, env events.Envelope) error
 
 func Run(ctx context.Context, url string, handle Handler) {
 	for {
@@ -60,7 +62,7 @@ func runOnce(ctx context.Context, url string, handle Handler) error {
 		return err
 	}
 	_ = ch.QueueUnbind(DLQName, "#", DeadExchange, nil)
-	for _, key := range []string{EventPaymentSucceeded, EventPaymentFailed} {
+	for _, key := range []string{events.EventPaymentSucceeded, events.EventPaymentFailed} {
 		if err := ch.QueueBind(DLQName, key, DeadExchange, false, nil); err != nil {
 			return err
 		}
@@ -86,7 +88,7 @@ func runOnce(ctx context.Context, url string, handle Handler) error {
 			if !ok {
 				return amqp.ErrClosed
 			}
-			env, err := DecodeEnvelope(d.Body)
+			env, err := events.DecodeEnvelope(d.Body)
 			if err != nil {
 				log.Printf("events: poison message dead-lettered: %v", err)
 				_ = d.Nack(false, false)
@@ -104,7 +106,7 @@ func runOnce(ctx context.Context, url string, handle Handler) error {
 	}
 }
 
-func runWithRetry(ctx context.Context, handle Handler, env Envelope) error {
+func runWithRetry(ctx context.Context, handle Handler, env events.Envelope) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
