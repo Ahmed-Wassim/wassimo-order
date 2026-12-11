@@ -58,9 +58,6 @@ func Load() (Config, error) {
 	}
 
 	cfg.Rates.BaseCurrency = strings.ToUpper(strings.TrimSpace(cfg.Rates.BaseCurrency))
-	if strings.EqualFold(strings.TrimSpace(cfg.Rates.FallbackURL), "off") {
-		cfg.Rates.FallbackURL = ""
-	}
 	if len(cfg.Rates.ChargeCurrencies) == 0 {
 		cfg.Rates.ChargeCurrencies = append([]string{cfg.Rates.BaseCurrency}, cfg.Rates.QuoteCurrencies...)
 	}

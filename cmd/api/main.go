@@ -12,15 +12,15 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ahmed-wassim/wassimo-order/internal/app"
-	"github.com/ahmed-wassim/wassimo-order/internal/cart"
-	"github.com/ahmed-wassim/wassimo-order/internal/catalog"
+	"github.com/ahmed-wassim/wassimo-order/internal/api"
+	"github.com/ahmed-wassim/wassimo-order/internal/clients/cart"
+	"github.com/ahmed-wassim/wassimo-order/internal/clients/catalog"
+	"github.com/ahmed-wassim/wassimo-order/internal/clients/currency"
+	"github.com/ahmed-wassim/wassimo-order/internal/clients/payment"
 	"github.com/ahmed-wassim/wassimo-order/internal/config"
-	"github.com/ahmed-wassim/wassimo-order/internal/currency"
-	"github.com/ahmed-wassim/wassimo-order/internal/events"
-	"github.com/ahmed-wassim/wassimo-order/internal/httpapi"
-	"github.com/ahmed-wassim/wassimo-order/internal/order"
-	"github.com/ahmed-wassim/wassimo-order/internal/payment"
+	"github.com/ahmed-wassim/wassimo-order/internal/messaging"
+	"github.com/ahmed-wassim/wassimo-order/internal/service"
+	storeorder "github.com/ahmed-wassim/wassimo-order/internal/store/order"
 )
 
 func main() {
@@ -45,23 +45,26 @@ func run() error {
 	}
 	defer pool.Close()
 
-	sources := []currency.Source{{Name: cfg.Rates.PrimarySource, URL: cfg.Rates.PrimaryURL}}
-	if cfg.Rates.FallbackURL != "" {
-		sources = append(sources, currency.Source{Name: cfg.Rates.FallbackSource, URL: cfg.Rates.FallbackURL})
-	}
-	rates := currency.New(cfg.Rates.BaseCurrency, cfg.Rates.QuoteCurrencies, sources, cfg.Rates.Timeout())
-	store := order.NewStore(pool)
-	orders := app.NewOrderService(store, cart.New(cfg.Services.CartURL), catalog.New(cfg.Services.CatalogURL), rates, cfg.Rates.BaseCurrency, cfg.Rates.ChargeCurrencies)
-	payments := payment.NewClient(cfg.Payment.URL, cfg.Payment.APIKey)
+	store := storeorder.NewStore(pool)
+
+	rates := currency.New(
+		cfg.Rates.BaseCurrency,
+		cfg.Rates.QuoteCurrencies,
+		cfg.Rates.PrimaryURL, cfg.Rates.PrimarySource,
+		cfg.Rates.FallbackURL, cfg.Rates.FallbackSource,
+		cfg.Rates.Timeout(),
+	)
+	orders := service.NewOrderService(store, cart.New(cfg.Services.CartURL), catalog.New(cfg.Services.CatalogURL), rates, cfg.Rates.BaseCurrency, cfg.Rates.ChargeCurrencies)
+	flow := service.NewPaymentService(payment.NewClient(cfg.Payment.URL, cfg.Payment.APIKey), store)
+	consumer := service.NewEventConsumer(store)
 
 	if cfg.RabbitURL != "" {
-		go events.Run(ctx, cfg.RabbitURL, store.ConsumePaymentEvent)
-		go events.RunPublisher(ctx, cfg.RabbitURL, pool)
+		go messaging.Run(ctx, cfg.RabbitURL, consumer.Consume)
+		go messaging.RunPublisher(ctx, cfg.RabbitURL, pool)
 	}
 
 	log.Printf("order listening on :%s (broker=%v)", cfg.Port, cfg.RabbitURL != "")
-	fiberApp := httpapi.New(orders, payments, app.NewPaymentService(payments, store), pool).App()
-	return fiberApp.Listen(":"+cfg.Port, fiber.ListenConfig{
+	return api.New(orders, flow, pool).App().Listen(":"+cfg.Port, fiber.ListenConfig{
 		GracefulContext:       ctx,
 		ShutdownTimeout:       5 * time.Second,
 		DisableStartupMessage: true,
