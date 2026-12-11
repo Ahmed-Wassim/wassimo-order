@@ -1,4 +1,4 @@
-package app
+package service
 
 import (
 	"context"
@@ -8,26 +8,57 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ahmed-wassim/wassimo-order/internal/order"
-	"github.com/ahmed-wassim/wassimo-order/internal/payment"
+	"github.com/ahmed-wassim/wassimo-order/internal/clients/payment"
+	domorder "github.com/ahmed-wassim/wassimo-order/internal/domain/order"
+	storeorder "github.com/ahmed-wassim/wassimo-order/internal/store/order"
 )
+
+type paymentGateway interface {
+	Options(ctx context.Context, currency string) (payment.OptionsResponse, error)
+	CreatePayment(ctx context.Context, idemKey string, req payment.CreatePaymentRequest) (payment.PaymentModel, error)
+	Charge(ctx context.Context, paymentID string) (payment.ChargeResponse, error)
+	GetPayment(ctx context.Context, paymentID string) (payment.PaymentModel, error)
+	Resolve(ctx context.Context, paymentID string) (payment.PaymentModel, error)
+	RequestRefund(ctx context.Context, paymentID string, amountMinor int64, reason string) (payment.RefundModel, error)
+	ResolveRefund(ctx context.Context, paymentID, refundID string) (payment.RefundModel, error)
+}
 
 var ErrChargeUncertain = errors.New("payment charge outcome is uncertain")
 
 type PayResult struct {
 	PaymentID   string
 	RedirectURL *string
-	Status      order.PaymentStatus
+	Status      domorder.PaymentStatus
 	Created     bool
 }
 
 type PaymentService struct {
-	api    *payment.Client
-	orders *order.Store
+	api    paymentGateway
+	orders *storeorder.Store
 }
 
-func NewPaymentService(api *payment.Client, orders *order.Store) *PaymentService {
+func NewPaymentService(api *payment.Client, orders *storeorder.Store) *PaymentService {
 	return &PaymentService{api: api, orders: orders}
+}
+
+func (w *PaymentService) Options(ctx context.Context, currency string) (payment.OptionsResponse, error) {
+	return w.api.Options(ctx, currency)
+}
+
+func (w *PaymentService) GetPayment(ctx context.Context, paymentID string) (payment.PaymentModel, error) {
+	return w.api.GetPayment(ctx, paymentID)
+}
+
+func (w *PaymentService) Resolve(ctx context.Context, paymentID string) (payment.PaymentModel, error) {
+	return w.api.Resolve(ctx, paymentID)
+}
+
+func (w *PaymentService) RequestRefund(ctx context.Context, paymentID string, amountMinor int64, reason string) (payment.RefundModel, error) {
+	return w.api.RequestRefund(ctx, paymentID, amountMinor, reason)
+}
+
+func (w *PaymentService) ResolveRefund(ctx context.Context, paymentID, refundID string) (payment.RefundModel, error) {
+	return w.api.ResolveRefund(ctx, paymentID, refundID)
 }
 
 func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in payment.CreatePaymentRequest) (PayResult, error) {
@@ -46,15 +77,15 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 		if err != nil {
 			return PayResult{}, err
 		}
-		if current.Status == order.PaymentFailed || current.Status == order.PaymentExpired {
+		if current.Status == domorder.PaymentFailed || current.Status == domorder.PaymentExpired {
 			if attempt, err = w.retryAttempt(ctx, userID, orderID, attempt.ID, current.Status, hash); err != nil {
 				return PayResult{}, err
 			}
 		} else if attempt.RequestHash != hash {
-			return PayResult{}, order.ErrPaymentAttemptConflict
+			return PayResult{}, domorder.ErrPaymentAttemptConflict
 		}
 	} else if attempt.RequestHash != hash {
-		return PayResult{}, order.ErrPaymentAttemptConflict
+		return PayResult{}, domorder.ErrPaymentAttemptConflict
 	}
 
 	if attempt.PaymentID == nil {
@@ -65,14 +96,14 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 	}
 
 	current = w.resolveProcessing(ctx, current)
-	if current.Status == order.PaymentSucceeded || current.Status == order.PaymentProcessing {
+	if current.Status == domorder.PaymentSucceeded || current.Status == domorder.PaymentProcessing {
 		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, current.Status); err != nil {
 			return PayResult{}, err
 		}
 		return PayResult{PaymentID: current.ID, Status: current.Status}, nil
 	}
-	if current.Status != order.PaymentCreated {
-		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, order.PaymentUnknown); err != nil {
+	if current.Status != domorder.PaymentCreated {
+		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, domorder.PaymentUnknown); err != nil {
 			return PayResult{}, err
 		}
 		return PayResult{PaymentID: current.ID, Status: current.Status}, nil
@@ -80,21 +111,21 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 
 	charge, err := w.api.Charge(ctx, current.ID)
 	if err == nil {
-		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, order.PaymentCreated); err != nil {
+		if err := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, domorder.PaymentCreated); err != nil {
 			return PayResult{}, err
 		}
-		return PayResult{PaymentID: current.ID, RedirectURL: charge.RedirectURL, Status: order.PaymentCreated, Created: true}, nil
+		return PayResult{PaymentID: current.ID, RedirectURL: charge.RedirectURL, Status: domorder.PaymentCreated, Created: true}, nil
 	}
 
 	latest, getErr := w.api.GetPayment(ctx, current.ID)
-	if getErr == nil && latest.Status == order.PaymentProcessing {
+	if getErr == nil && latest.Status == domorder.PaymentProcessing {
 		latest = w.resolveProcessing(ctx, latest)
 	}
-	localStatus := order.PaymentUnknown
+	localStatus := domorder.PaymentUnknown
 	if getErr == nil {
 		switch latest.Status {
-		case order.PaymentFailed, order.PaymentExpired, order.PaymentProcessing,
-			order.PaymentSucceeded, order.PaymentCreated:
+		case domorder.PaymentFailed, domorder.PaymentExpired, domorder.PaymentProcessing,
+			domorder.PaymentSucceeded, domorder.PaymentCreated:
 			localStatus = latest.Status
 		}
 	}
@@ -105,7 +136,7 @@ func (w *PaymentService) Pay(ctx context.Context, userID, orderID int64, in paym
 }
 
 func (w *PaymentService) retryAttempt(ctx context.Context, userID, orderID, attemptID int64,
-	status order.PaymentStatus, hash string) (*order.PaymentAttempt, error) {
+	status domorder.PaymentStatus, hash string) (*domorder.PaymentAttempt, error) {
 	if err := w.orders.UpdatePaymentAttemptStatus(ctx, attemptID, status); err != nil {
 		return nil, err
 	}
@@ -113,7 +144,7 @@ func (w *PaymentService) retryAttempt(ctx context.Context, userID, orderID, atte
 }
 
 func (w *PaymentService) resolveProcessing(ctx context.Context, current payment.PaymentModel) payment.PaymentModel {
-	if current.Status != order.PaymentProcessing {
+	if current.Status != domorder.PaymentProcessing {
 		return current
 	}
 	if resolved, err := w.api.Resolve(ctx, current.ID); err == nil {
@@ -123,13 +154,13 @@ func (w *PaymentService) resolveProcessing(ctx context.Context, current payment.
 }
 
 func (w *PaymentService) create(ctx context.Context, userID, orderID int64,
-	attempt *order.PaymentAttempt, in payment.CreatePaymentRequest) (payment.PaymentModel, error) {
+	attempt *domorder.PaymentAttempt, in payment.CreatePaymentRequest) (payment.PaymentModel, error) {
 	in.Reference = attempt.Reference
 	created, err := w.api.CreatePayment(ctx, attempt.IdempotencyKey, in)
 	if err != nil {
-		var statusErr *payment.StatusError
-		if errors.As(err, &statusErr) && statusErr.Status >= 400 && statusErr.Status < 500 {
-			if updateErr := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, order.PaymentFailed); updateErr != nil {
+		var statusErr interface{ HTTPStatus() int }
+		if errors.As(err, &statusErr) && statusErr.HTTPStatus() >= 400 && statusErr.HTTPStatus() < 500 {
+			if updateErr := w.orders.UpdatePaymentAttemptStatus(ctx, attempt.ID, domorder.PaymentFailed); updateErr != nil {
 				return payment.PaymentModel{}, updateErr
 			}
 		}
