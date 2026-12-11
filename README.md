@@ -1,29 +1,48 @@
 # wassimo-order
 
-The order service owns order records and item snapshots. Its main pieces are:
+The order service owns order records and item snapshots.
 
-- `cmd/api`: configuration loading, dependency wiring, HTTP server lifecycle, and RabbitMQ worker startup.
-- `internal/httpapi`: HTTP routes and handlers.
-- `internal/app`: order and payment workflows; `internal/order`: order types,
-  errors, persistence, and payment-event application.
-- `internal/payment`, `internal/cart`, `internal/catalog`, and `internal/currency`: HTTP integrations and rate lookup.
-- `internal/config`: environment loading and startup validation.
-- `db/schema`: Goose migrations. Run `make migrate` with `DATABASE_URL` set before starting a fresh database.
+## Layout
+
+```
+cmd/api/                        entry point: config, wiring, server lifecycle
+internal/
+  domain/
+    order/                      Order, OrderItem, PaymentAttempt, statuses, errors, DeliveryAddress
+    cart/                       Cart and CartLine types
+    catalog/                    Item type
+    currency/                   Rate type
+    payment/                    PaymentModel, CreatePaymentRequest, and other gateway types
+  port/                         outbound interfaces: CartReader, CatalogLookup, RateProvider, PaymentGateway
+  clients/
+    cart/                       HTTP adapter → CartReader
+    catalog/                    HTTP adapter → CatalogLookup
+    currency/                   HTTP adapter → RateProvider (+ Convert helper)
+    payment/                    HTTP adapter → PaymentGateway
+  store/order/                  Postgres: order CRUD, payment attempts, BeginTx
+  service/
+    order.go                    OrderService: checkout orchestration
+    payment.go                  PaymentService: payment flow
+    events.go                   EventConsumer: inbound payment event processing
+    currency.go                 Convert helper used by OrderService
+  messaging/
+    consumer.go                 RabbitMQ consumer loop
+    publisher.go                transactional outbox publisher
+  events/                       event-type constants, payload types, DecodeEnvelope
+  api/
+    server.go                   Fiber app, route registration
+    middleware.go               requireUser, requireRestaurant, requirePermission
+    orders.go                   order handlers + failOrder
+    payments.go                 payment handlers + failPayment
+    restaurant.go               restaurant handlers
+  config/                       environment loading
+db/schema/                      Goose migrations (run `make migrate`)
+```
 
 ## Order and payment flow
 
-Creating an order reads the user's cart, checks item availability and prices against catalog, calculates the total and optional charge-currency snapshot, then saves the order and lines in one database transaction. Payment starts through the order API and calls the payment service; payment events arrive through RabbitMQ and update the order.
-
-Payment attempts are stored locally so a retry can reuse its payment-service idempotency key and a late event can be checked against the exact payment, reference, amount, and currency. Customer details are not stored with the attempt.
+Creating an order reads the cart, verifies items against catalog, snapshots prices and an optional charge-currency conversion, then persists the order in a single transaction. Payment goes through `POST /orders/:id/pay`; the service creates a payment attempt, calls the payment gateway, and handles retries. Inbound `payment.succeeded` / `payment.failed` events arrive via RabbitMQ and are processed by `EventConsumer` with idempotency via `processed_events`.
 
 ## Restaurant workflow
 
-Orders snapshot `restaurant_id` from catalog at checkout. A restaurant user's
-JWT carries a `restaurant_id` claim; the gateway turns it into
-`X-Restaurant-Id`, and every `/restaurant/orders*` read/write is scoped to it.
-The status machine is `paid → accepted|rejected → preparing → ready`, gated by
-`orders.accept/reject/prepare/ready`. Each restaurant transition writes the
-status and its `order.*` event to `order_outbox` in one transaction; a
-background publisher sends them to `wassimo.events` with publisher confirms
-and retries. The contract is `steps/restaurant/00-contract/CONTRACT.md`.
-
+Orders snapshot `restaurant_id` at checkout. The gateway forwards `X-Restaurant-Id` and `X-User-Permissions` headers; every `/restaurant/orders` route is scoped to that restaurant. The status machine is `paid → accepted|rejected → preparing → ready`. Each transition writes the new status and an `order.*` event to `order_outbox` atomically; the outbox publisher delivers them to `wassimo.events` with broker confirms.
